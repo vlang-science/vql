@@ -21,6 +21,12 @@ pub const max_density_matrix_slice_qubits = 15
 // max_stabilizer_qubits is the hard upper bound on qubit count for StabilizerTableau estimation.
 pub const max_stabilizer_qubits = 32768
 
+// max_mps_qubits is the hard upper bound on qubit count for MatrixProductState estimation.
+pub const max_mps_qubits = 100000
+
+// max_mps_bond_dim is the hard upper bound on MPS bond dimension chi for checked estimation.
+pub const max_mps_bond_dim = 4096
+
 const max_i64 = i64(9223372036854775807)
 const max_i32 = i64(2147483647)
 
@@ -144,6 +150,35 @@ pub fn check_stabilizer_admission(num_qubits int, cfg SimulationConfig) !i64 {
 	limit := effective_memory_limit(cfg)
 	if limit <= 0 || required > limit {
 		return error('vql.sim: estimated stabilizer memory ${required} bytes exceeds limit ${limit} bytes for ${num_qubits} qubits')
+	}
+	return required
+}
+
+// estimate_mps_bytes computes worst-case `O(num_qubits * max_bond_dim^2)` bytes for an MPS plus SVD workspace.
+pub fn estimate_mps_bytes(num_qubits int, max_bond_dim int) !i64 {
+	if num_qubits <= 0 || num_qubits > max_mps_qubits {
+		return error('vql.sim: mps num_qubits=${num_qubits} outside allowed range [1, ${max_mps_qubits}]')
+	}
+	if max_bond_dim <= 0 || max_bond_dim > max_mps_bond_dim {
+		return error('vql.sim: mps max_bond_dim=${max_bond_dim} outside allowed range [1, ${max_mps_bond_dim}]')
+	}
+	chi2 := i64(max_bond_dim) * i64(max_bond_dim)
+	if chi2 > max_i64 / (i64(32) * i64(num_qubits) + 128) {
+		return error('vql.sim: estimated MPS memory overflows i64 for ${num_qubits} qubits and chi=${max_bond_dim}')
+	}
+	return (i64(32) * i64(num_qubits) + 128) * chi2
+}
+
+// check_mps_admission verifies that `estimate_mps_bytes(num_qubits, max_bond_dim)` fits within `cfg` and 32-bit slice limits.
+pub fn check_mps_admission(num_qubits int, max_bond_dim int, cfg SimulationConfig) !i64 {
+	required := estimate_mps_bytes(num_qubits, max_bond_dim)!
+	svd_elems := i64(4) * i64(max_bond_dim) * i64(max_bond_dim)
+	if svd_elems > max_i32 {
+		return error('vql.sim: MPS SVD workspace element count ${svd_elems} exceeds 32-bit slice element limit (${max_i32})')
+	}
+	limit := effective_memory_limit(cfg)
+	if limit <= 0 || required > limit {
+		return error('vql.sim: estimated MPS memory ${required} bytes exceeds limit ${limit} bytes for ${num_qubits} qubits (chi=${max_bond_dim})')
 	}
 	return required
 }

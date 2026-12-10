@@ -90,3 +90,49 @@ fn test_asymmetric_noisy_density_matrix_entropy_and_fidelity() {
 	assert 1.0 - math.sqrt(fid) <= td + 1e-10
 	assert td <= math.sqrt(1.0 - fid) + 1e-10
 }
+
+fn test_pauli_tomography_schmidt_concurrence_and_negativity() {
+	// Bell state: Schmidt = [1/sqrt(2), 1/sqrt(2)], entropy = 1.0, concurrence = 1.0, negativity = 0.5
+	mut bell := core.new_circuit(2, 0) or { panic(err) }
+	bell.h(0) or { panic(err) }
+	bell.cx(0, 1) or { panic(err) }
+	sv_bell := sim.simulate_statevector(bell, sim.SimulationConfig{}) or { panic(err) }
+	dm_bell := sim.density_matrix_from_statevector(sv_bell, sim.SimulationConfig{}) or {
+		panic(err)
+	}
+
+	sch := schmidt_coefficients(sv_bell, [0]) or { panic(err) }
+	assert approx_eq(sch[0], 1.0 / math.sqrt2, 1e-10)
+	assert approx_eq(sch[1], 1.0 / math.sqrt2, 1e-10)
+	assert approx_eq(entanglement_entropy(sv_bell, [0]) or { panic(err) }, 1.0, 1e-10)
+	assert approx_eq(concurrence(dm_bell) or { panic(err) }, 1.0, 1e-10)
+	assert approx_eq(negativity(dm_bell, [0], sim.SimulationConfig{}) or { panic(err) },
+		0.5, 1e-10)
+
+	// Product state |+0> has zero entanglement
+	mut prod := core.new_circuit(2, 0) or { panic(err) }
+	prod.h(0) or { panic(err) }
+	sv_prod := sim.simulate_statevector(prod, sim.SimulationConfig{}) or { panic(err) }
+	dm_prod := sim.density_matrix_from_statevector(sv_prod, sim.SimulationConfig{}) or {
+		panic(err)
+	}
+	assert approx_eq(entanglement_entropy(sv_prod, [0]) or { panic(err) }, 0.0, 1e-10)
+	assert approx_eq(concurrence(dm_prod) or { panic(err) }, 0.0, 1e-10)
+	assert approx_eq(negativity(dm_prod, [0], sim.SimulationConfig{}) or { panic(err) },
+		0.0, 1e-10)
+
+	// Tomography roundtrip on noisy mixed state
+	mut dm_noisy := sim.density_matrix_from_statevector(sv_bell, sim.SimulationConfig{}) or {
+		panic(err)
+	}
+	dm_noisy.apply_kraus(sim.depolarizing_channel(0.2) or { panic(err) }, [0]) or { panic(err) }
+	dm_noisy.apply_kraus(sim.amplitude_damping_channel(0.15) or { panic(err) }, [1]) or {
+		panic(err)
+	}
+	exps := pauli_tomography_expectations(dm_noisy) or { panic(err) }
+	dm_rec := reconstruct_density_matrix_from_pauli(2, exps, sim.SimulationConfig{}) or {
+		panic(err)
+	}
+	assert dm_rec.is_valid_state(1e-10)
+	assert approx_eq(fidelity(dm_noisy, dm_rec) or { panic(err) }, 1.0, 1e-9)
+}

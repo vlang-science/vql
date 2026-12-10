@@ -126,7 +126,7 @@ fn matrix_sqrt_psd(mat []complex.Complex, dim int) ![]complex.Complex {
 	eig := hermitian_eigh(mat, dim)!
 	mut out := []complex.Complex{len: dim * dim, init: complex.complex(0.0, 0.0)}
 	for k in 0 .. dim {
-		lam := if eig.eigenvalues[k] < 0.0 { 0.0 } else { eig.eigenvalues[k] }
+		lam := if eig.eigenvalues[k] <= 1e-14 { 0.0 } else { eig.eigenvalues[k] }
 		s := math.sqrt(lam)
 		if s == 0.0 {
 			continue
@@ -170,7 +170,7 @@ pub fn fidelity(rho sim.DensityMatrix, sigma sim.DensityMatrix) !f64 {
 	eig := hermitian_eigh(prod, d)!
 	mut root_sum := 0.0
 	for lam in eig.eigenvalues {
-		if lam > 0.0 {
+		if lam > 1e-14 {
 			root_sum += math.sqrt(lam)
 		}
 	}
@@ -178,7 +178,7 @@ pub fn fidelity(rho sim.DensityMatrix, sigma sim.DensityMatrix) !f64 {
 	if f < 0.0 {
 		return 0.0
 	}
-	if f > 1.0 && f < 1.0 + 1e-9 {
+	if f > 1.0 && f < 1.0 + 1e-6 {
 		return 1.0
 	}
 	return f

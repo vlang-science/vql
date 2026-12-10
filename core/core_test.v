@@ -1,6 +1,7 @@
 module core
 
 import math
+import math.complex
 
 fn approx_eq(a f64, b f64, tol f64) bool {
 	return math.abs(a - b) <= tol
@@ -140,5 +141,128 @@ fn test_qasm_bounds_and_arity_validation() {
 	bad_arity2 := 'OPENQASM 3.0;\nqubit[2] q;\nrx(0.5) q[0], q[1];'
 	if _ := from_qasm(bad_arity2) {
 		assert false
+	}
+}
+
+fn circuit_2q_matrix(c Circuit) ![]complex.Complex {
+	assert c.num_qubits == 2
+	mut full := [
+		complex.complex(1.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(1.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(1.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(0.0, 0.0),
+		complex.complex(1.0, 0.0),
+	]
+	for op in c.ops {
+		if op.kind != .gate {
+			continue
+		}
+		gm := op.gate.matrix()!
+		mut op4 := []complex.Complex{len: 16, init: complex.complex(0.0, 0.0)}
+		if op.gate.arity() == 1 {
+			q := op.gate.targets[0]
+			for r in 0 .. 4 {
+				for col in 0 .. 4 {
+					rq := (r >> q) & 1
+					cq := (col >> q) & 1
+					ro := (r >> (1 - q)) & 1
+					co := (col >> (1 - q)) & 1
+					if ro == co {
+						op4[r * 4 + col] = gm[rq * 2 + cq]
+					}
+				}
+			}
+		} else {
+			t0 := op.gate.targets[0]
+			t1 := op.gate.targets[1]
+			for r in 0 .. 4 {
+				for col in 0 .. 4 {
+					rl := ((r >> t0) & 1) | (((r >> t1) & 1) << 1)
+					cl := ((col >> t0) & 1) | (((col >> t1) & 1) << 1)
+					op4[r * 4 + col] = gm[rl * 4 + cl]
+				}
+			}
+		}
+		mut next := []complex.Complex{len: 16, init: complex.complex(0.0, 0.0)}
+		for r in 0 .. 4 {
+			for col in 0 .. 4 {
+				mut acc := complex.complex(0.0, 0.0)
+				for k in 0 .. 4 {
+					acc = acc + op4[r * 4 + k] * full[k * 4 + col]
+				}
+				next[r * 4 + col] = acc
+			}
+		}
+		full = next.clone()
+	}
+	return full
+}
+
+fn assert_same_unitary_up_to_phase(a []complex.Complex, b []complex.Complex, dim int, tol f64) {
+	mut tr := complex.complex(0.0, 0.0)
+	for r in 0 .. dim {
+		for k in 0 .. dim {
+			tr = tr + a[k * dim + r].conjugate() * b[k * dim + r]
+		}
+	}
+	// Trace of A^\dagger B must have magnitude == dim
+	assert approx_eq(tr.abs(), f64(dim), tol)
+}
+
+fn test_euler_zyz_and_kak_decomposition() {
+	for g in [
+		gate_h(0) or { panic(err) },
+		gate_x(0) or { panic(err) },
+		gate_y(0) or { panic(err) },
+		gate_z(0) or { panic(err) },
+		gate_s(0) or { panic(err) },
+		gate_t(0) or { panic(err) },
+		gate_rx(0, math.pi) or { panic(err) },
+		gate_rx(0, 1.23) or { panic(err) },
+		gate_ry(0, -0.77) or { panic(err) },
+		gate_rz(0, 2.41) or { panic(err) },
+	] {
+		u := g.matrix() or { panic(err) }
+		ez := euler_zyz_from_unitary(u) or { panic(err) }
+		rec := ez.matrix()
+		for i in 0 .. 4 {
+			assert approx_eq(u[i].re, rec[i].re, 1e-11)
+			assert approx_eq(u[i].im, rec[i].im, 1e-11)
+		}
+	}
+
+	// KAK on CX, CZ, SWAP, CRX, and a general composed 2-qubit circuit
+	mut gen := new_circuit(2, 0) or { panic(err) }
+	gen.rx(0, 0.6) or { panic(err) }
+	gen.ry(1, -1.1) or { panic(err) }
+	gen.cx(0, 1) or { panic(err) }
+	gen.rz(0, 0.9) or { panic(err) }
+	gen.ry(1, 0.4) or { panic(err) }
+	gen.cx(1, 0) or { panic(err) }
+	gen.phase(0, 1.3) or { panic(err) }
+	u_gen := circuit_2q_matrix(gen) or { panic(err) }
+
+	for u in [
+		(gate_cx(0, 1) or { panic(err) }).matrix() or { panic(err) },
+		(gate_cz(0, 1) or { panic(err) }).matrix() or { panic(err) },
+		(gate_swap(0, 1) or { panic(err) }).matrix() or { panic(err) },
+		(gate_crx(0, 1, 0.85) or { panic(err) }).matrix() or { panic(err) },
+		u_gen,
+	] {
+		kak := kak_decompose_su4(u) or { panic(err) }
+		synth := kak_to_circuit(kak, 0, 1) or { panic(err) }
+		u_rec := circuit_2q_matrix(synth) or { panic(err) }
+		assert_same_unitary_up_to_phase(u, u_rec, 4, 1e-10)
 	}
 }

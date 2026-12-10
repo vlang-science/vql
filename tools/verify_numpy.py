@@ -51,10 +51,14 @@ struct ProbeOutput {
 	qft3_j3_sv  []ComplexOut
 	noisy_dm    []ComplexOut
 	reduced_dm  []ComplexOut
-	purity      f64
-	entropy     f64
-	fidelity    f64
-	trace_dist  f64
+	purity       f64
+	entropy      f64
+	fidelity     f64
+	trace_dist   f64
+	mps_4q_sv    []ComplexOut
+	concurrence  f64
+	negativity   f64
+	tomo_dm      []ComplexOut
 }
 
 fn main() {
@@ -93,22 +97,40 @@ fn main() {
 	ent := qis.von_neumann_entropy(dm_noisy) or { panic(err) }
 	fid := qis.fidelity(dm_clean, dm_noisy) or { panic(err) }
 	td := qis.trace_distance(dm_clean, dm_noisy) or { panic(err) }
+	conc := qis.concurrence(dm_noisy) or { panic(err) }
+	neg := qis.negativity(dm_noisy, [0], cfg) or { panic(err) }
+	exps := qis.pauli_tomography_expectations(dm_noisy) or { panic(err) }
+	dm_tomo := qis.reconstruct_density_matrix_from_pauli(2, exps, cfg) or { panic(err) }
+
+	// MPS 4-qubit non-adjacent circuit cross-check
+	mut mps_c := core.new_circuit(4, 0) or { panic(err) }
+	mps_c.h(0) or { panic(err) }
+	mps_c.ry(1, 0.7) or { panic(err) }
+	mps_c.cx(0, 3) or { panic(err) }
+	mps_c.rz(2, 0.5) or { panic(err) }
+	mps_c.cx(3, 2) or { panic(err) }
+	mps := sim.simulate_mps(mps_c, sim.MpsConfig{ max_bond_dim: 16, sim_cfg: cfg }) or { panic(err) }
+	sv_mps := mps.to_statevector(cfg) or { panic(err) }
 
 	out := ProbeOutput{
-		gate_h:     to_out(gh)
-		gate_rx:    to_out(grx)
-		gate_cx_01: to_out(gcx01)
-		gate_cx_10: to_out(gcx10)
-		gate_ccx:   to_out(gccx)
-		bell_sv:    to_out(sv_bell.amplitudes)
-		ghz4_sv:    to_out(sv_ghz4.amplitudes)
-		qft3_j3_sv: to_out(sv_qft.amplitudes)
-		noisy_dm:   to_out(dm_noisy.data)
-		reduced_dm: to_out(reduced.data)
-		purity:     pur
-		entropy:    ent
-		fidelity:   fid
-		trace_dist: td
+		gate_h:      to_out(gh)
+		gate_rx:     to_out(grx)
+		gate_cx_01:  to_out(gcx01)
+		gate_cx_10:  to_out(gcx10)
+		gate_ccx:    to_out(gccx)
+		bell_sv:     to_out(sv_bell.amplitudes)
+		ghz4_sv:     to_out(sv_ghz4.amplitudes)
+		qft3_j3_sv:  to_out(sv_qft.amplitudes)
+		noisy_dm:    to_out(dm_noisy.data)
+		reduced_dm:  to_out(reduced.data)
+		purity:      pur
+		entropy:     ent
+		fidelity:    fid
+		trace_dist:  td
+		mps_4q_sv:   to_out(sv_mps.amplitudes)
+		concurrence: conc
+		negativity:  neg
+		tomo_dm:     to_out(dm_tomo.data)
 	}
 	println(json2.encode(out))
 }
@@ -135,10 +157,15 @@ def apply_single_qubit_kraus_le(
 
 def run_v_probe() -> dict:
     with tempfile.TemporaryDirectory(prefix="vql_numpy_") as tmp:
-        probe_path = Path(tmp) / "probe.v"
-        bin_path = Path(tmp) / "probe.bin"
+        tmp_path = Path(tmp)
+        vmod_dir = tmp_path / "vmods"
+        vmod_dir.mkdir(parents=True, exist_ok=True)
+        (vmod_dir / "vql").symlink_to(VQL_ROOT)
+        probe_path = tmp_path / "probe.v"
+        bin_path = tmp_path / "probe.bin"
         probe_path.write_text(V_PROBE)
 
+        vmod_env = f"{vmod_dir}:{Path.home() / '.vmodules'}"
         v_cmd = ["v", "-no-parallel", "-cc", "gcc", "-o", str(bin_path), str(probe_path)]
         if shutil.which("systemd-run") and os.environ.get("CI") != "true":
             cmd = [
@@ -149,7 +176,7 @@ def run_v_probe() -> dict:
                 "--user",
                 "--scope",
                 "--quiet",
-                f"--working-directory={VMODULES_DIR}",
+                f"--working-directory={tmp_path}",
                 "-p",
                 "MemoryHigh=1G",
                 "-p",
@@ -162,6 +189,7 @@ def run_v_probe() -> dict:
                 "TasksMax=64",
                 "/usr/bin/env",
                 "VJOBS=1",
+                f"VMODULES={vmod_env}",
                 *v_cmd,
             ]
         else:
@@ -169,7 +197,8 @@ def run_v_probe() -> dict:
 
         env = os.environ.copy()
         env["VJOBS"] = "1"
-        subprocess.run(cmd, cwd=VMODULES_DIR, env=env, check=True)
+        env["VMODULES"] = vmod_env
+        subprocess.run(cmd, cwd=tmp_path, env=env, check=True)
         res = subprocess.run([str(bin_path)], capture_output=True, text=True, check=True)
         return json.loads(res.stdout)
 
@@ -257,6 +286,52 @@ def main() -> int:
     assert abs(data["entropy"] - entropy_ref) < 1e-10
     assert abs(data["fidelity"] - fidelity_ref) < 1e-10
     assert abs(data["trace_dist"] - td_ref) < 1e-10
+
+    # 4. Verify tomography reconstruction, concurrence, negativity, and MPS 4-qubit statevector
+    assert np.allclose(to_complex_array(data["tomo_dm"]).reshape(4, 4), rho, atol=1e-10)
+
+    # Partial transpose of rho over q0 (bit 0)
+    rho_pt = rho.reshape(2, 2, 2, 2).transpose(0, 3, 2, 1).reshape(4, 4)
+    pt_evals = np.linalg.eigvalsh(rho_pt)
+    neg_ref = float(np.sum(np.maximum(0.0, -pt_evals)))
+    assert abs(data["negativity"] - neg_ref) < 1e-10
+
+    # Wootters concurrence
+    yy = np.kron(Y2, Y2)
+    rho_tilde = yy @ rho.conj() @ yy
+    sqrt_r = np.linalg.eigh(rho)
+    w_evals = np.maximum(0.0, sqrt_r[0])
+    s_rho = sqrt_r[1] @ np.diag(np.sqrt(w_evals)) @ sqrt_r[1].conj().T
+    r_evals = np.sqrt(np.maximum(0.0, np.linalg.eigvalsh(s_rho @ rho_tilde @ s_rho)))
+    r_sorted = np.sort(r_evals)[::-1]
+    conc_ref = max(0.0, float(r_sorted[0] - r_sorted[1] - r_sorted[2] - r_sorted[3]))
+    assert abs(data["concurrence"] - conc_ref) < 1e-10
+
+    # MPS 4-qubit circuit differential check
+    def gate_nq(op, target, n):
+        out = np.array([[1.0 + 0j]])
+        for q in reversed(range(n)):
+            out = np.kron(out, op if q == target else I2)
+        return out
+
+    def cx_nq(ctrl, tgt, n):
+        m = np.zeros((1 << n, 1 << n), dtype=np.complex128)
+        for b in range(1 << n):
+            nb = b ^ (1 << tgt) if ((b >> ctrl) & 1) else b
+            m[nb, b] = 1.0
+        return m
+
+    H2 = (1.0 / math.sqrt(2.0)) * np.array([[1, 1], [1, -1]], dtype=np.complex128)
+    RY07 = np.array([[math.cos(0.35), -math.sin(0.35)], [math.sin(0.35), math.cos(0.35)]], dtype=np.complex128)
+    RZ05 = np.array([[np.exp(-0.25j), 0], [0, np.exp(0.25j)]], dtype=np.complex128)
+    psi_mps_ref = np.zeros(16, dtype=np.complex128)
+    psi_mps_ref[0] = 1.0
+    psi_mps_ref = gate_nq(H2, 0, 4) @ psi_mps_ref
+    psi_mps_ref = gate_nq(RY07, 1, 4) @ psi_mps_ref
+    psi_mps_ref = cx_nq(0, 3, 4) @ psi_mps_ref
+    psi_mps_ref = gate_nq(RZ05, 2, 4) @ psi_mps_ref
+    psi_mps_ref = cx_nq(3, 2, 4) @ psi_mps_ref
+    assert np.allclose(to_complex_array(data["mps_4q_sv"]), psi_mps_ref, atol=1e-10)
 
     print("verify_numpy: ALL DIFFERENTIAL CHECKS PASSED (max tol <= 1e-10)")
     return 0

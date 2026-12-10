@@ -8,12 +8,12 @@ on `vlang-science/vql`. Read it together with [`docs/ARCHITECTURE.md`](docs/ARCH
 
 ## 1. Purpose and Ecosystem Boundary
 
-`vql` (`v.mod`: `name: 'vql'`, `version: '0.1.0'`, `dependencies: []`) is the **Pure-V Quantum
+`vql` (`v.mod`: `name: 'vql'`, `version: '0.2.0'`, `dependencies: []`) is the **Pure-V Quantum
 Computing library** in the Vlang Science stack (`ADR-001`, `ADR-003`).
 
 - `vql` MUST declare `dependencies: []` in `v.mod`. Core packages (`core`, `sim`, `qis`, `algo`,
   `qec`) rely solely on the V standard library (`math`, `math.complex`, `rand`, `crypto.rand`,
-  `os`, `strings`).
+  `os`, `strings`, `time`).
 - `vql` MUST NEVER be imported by `vpqc`, `vsl`, or `vtl`.
 - `vql` releases independently of the `vsl`/`vtl` lockstep cycle (`ADR-005`).
 
@@ -23,11 +23,13 @@ Computing library** in the Vlang Science stack (`ADR-001`, `ADR-003`).
 
 | Path | Responsibility | Notes |
 |---|---|---|
-| `core/` | Qubit registers, canonical gate definitions & unitary matrices, `Circuit` builder, OpenQASM 2.0/3.0 export & import | Zero simulation state |
-| `sim/` | Pre-execution memory admission control (`memory.v`), `StateVector`, `DensityMatrix` + Kraus noise channels, Aaronson-Gottesman `StabilizerTableau` | Strict OOM guards mandatory |
-| `qis/` | Quantum Information Science metrics (`fidelity`, `trace_distance`, `purity`, `von_neumann_entropy`, `partial_trace`, `expectation_pauli`) | Operates on `StateVector` / `DensityMatrix` |
-| `algo/` | Reference quantum algorithms (`bell_pair`, `ghz_state`, `qft`, `iqft`, `deutsch_jozsa`, `grover_search`, `vqe_hardware_efficient_ansatz`) | Returns `core.Circuit` |
-| `qec/` | Symplectic `PauliString`, QEC stabilizer codes (`bit_flip_3`, `phase_flip_3`, `steane_7_1_3`, `surface_distance_3`), syndrome extraction & decoder | Verified on single-qubit X/Y/Z errors |
+| `core/` | Registers, gates, `Circuit`, OpenQASM 2.0/3.0, Euler ZYZ & KAK `SU(4)` decomposition | Zero simulation state |
+| `sim/` | Memory admission (`memory.v`), `StateVector`, `DensityMatrix`, `StabilizerTableau`, `MatrixProductState`, `trajectories.v` | Strict OOM & 32-bit slice guards |
+| `qis/` | `fidelity`, `trace_distance`, `purity`, `von_neumann_entropy`, `partial_trace`, tomography, Schmidt, concurrence, negativity | Operates on `StateVector` / `DensityMatrix` |
+| `algo/` | Bell, GHZ, QFT/IQFT, DJ, Grover, VQE (`vqe_optimize_h2`), Teleportation, QPE, BV, QAOA MaxCut, Shor `N=15` | Returns `core.Circuit` / `VqeResult` |
+| `qec/` | Symplectic `PauliString`, bit/phase-flip, Steane, Surface-3, Shor `[[9,1,3]]`, CSS builder, decoders, `logical_error_rate` | Verified across single-qubit & multi-distance codes |
+| `examples/` | 9 standalone runnable `main.v` quantum programs + `examples/README.md` | Compiled & executed by `bin/test` |
+| `benchmarks/` | Reproducible `-prod` benchmarks (`vql_bench.v`, `run_benchmarks.py`, `benchmarks/README.md`) | Warm-up outside timing loops |
 | `bin/`, `tools/`, `.github/` | Sequential package runner (`bin/test`), `tools/audit_public_docs.py`, `tools/verify_numpy.py`, Danger.js, CI workflows | |
 | `docs/` | Architecture guide and ADRs (`ADR-001`, `ADR-003`, `ADR-005`) | |
 
@@ -50,24 +52,25 @@ All of `vql` uses **little-endian qubit ordering (`q_0` = LSB, bitmask `1 << q`)
 
 ## 4. Memory Admission Controls & Safety
 
-- Every `StateVector` (`16 * 2^n` bytes) and `DensityMatrix` (`16 * 4^n` bytes) allocation MUST
-  call checked `i64` estimators in `vql/sim/memory.v` before allocating buffers.
-- Reject `n < 0 || n > 60` (state-vector) and `n < 0 || n > 30` (density-matrix) before shifting.
+- Every `StateVector` (`16 * 2^n` bytes, `n <= 30`), `DensityMatrix` (`16 * 4^n` bytes, `n <= 15`),
+  `StabilizerTableau` (`(2n+1)^2` bytes), and `MatrixProductState` (`O(n * chi^2)` bytes)
+  allocation MUST call checked `i64` & 32-bit slice estimators in `vql/sim/memory.v` beforehand.
 - When `SimulationConfig.respect_host_mem` is `true`, clamp budgets against Linux `/proc/meminfo`
   `MemAvailable`.
-- Unit tests MUST stay bounded (`n <= 12` for exponential simulators; `n >= 100` allowed only for
-  $O(n^2)$ Clifford stabilizer tests).
+- Unit tests MUST stay bounded (`n <= 12` for exponential simulators; `n >= 50` allowed only for
+  $O(n \chi^2)$ MPS and $O(n^2)$ Clifford stabilizer tests).
 
 ---
 
 ## 5. Verification Commands (Workstation Safe)
 
-Run all V commands from `/home/ulisesjcf/.vmodules`, one package at a time, after confirming zero
-competing `v` processes (`pgrep -a -x v || true`), wrapped in `systemd-run`:
+Run all V commands sequentially, one package at a time, after confirming zero competing `v`
+processes (`pgrep -a -x v || true`), wrapped in `flock` + `systemd-run`:
 
 ```bash
 ./vql/bin/test
 python3 vql/tools/audit_public_docs.py --root vql --summary
 node --test vql/.github/danger/dangerfile.test.mjs
 python3 vql/tools/verify_numpy.py
+python3 vql/benchmarks/run_benchmarks.py
 ```
