@@ -118,3 +118,27 @@ fn test_qasm2_and_qasm3_roundtrip() {
 	assert p3.num_qubits == 3
 	assert p3.ops.len == c.ops.len
 }
+
+fn test_qasm_bounds_and_arity_validation() {
+	// Out-of-bounds qubit register indexing must not alias into next register
+	bad_q := 'OPENQASM 2.0;\nqreg a[2];\nqreg b[2];\nx a[2];'
+	if _ := from_qasm(bad_q) {
+		assert false
+	}
+
+	// Out-of-bounds classical register indexing must not alias into next register
+	bad_c := 'OPENQASM 2.0;\nqreg q[2];\ncreg c[2];\ncreg d[2];\nmeasure q[0] -> c[2];'
+	if _ := from_qasm(bad_c) {
+		assert false
+	}
+
+	// 1-qubit QASM gates must reject extra qubit arguments
+	bad_arity1 := 'OPENQASM 2.0;\nqreg q[2];\nh q[0], q[1];'
+	if _ := from_qasm(bad_arity1) {
+		assert false
+	}
+	bad_arity2 := 'OPENQASM 3.0;\nqubit[2] q;\nrx(0.5) q[0], q[1];'
+	if _ := from_qasm(bad_arity2) {
+		assert false
+	}
+}

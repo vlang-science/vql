@@ -58,6 +58,21 @@ fn test_memory_estimation_and_bounded_admission_controls() {
 	dm3 := new_density_matrix(3, tight_cfg) or { panic(err) }
 	assert dm3.dim == 8
 
+	// 32-bit V slice-length overflow guards even when byte budget is huge (64 GiB)
+	high_cfg := SimulationConfig{
+		max_memory_bytes: i64(64) * 1024 * 1024 * 1024
+		respect_host_mem: false
+	}
+	if _ := new_statevector(31, high_cfg) {
+		assert false
+	}
+	if _ := new_density_matrix(16, high_cfg) {
+		assert false
+	}
+	if _ := new_stabilizer_tableau(32768, high_cfg) {
+		assert false
+	}
+
 	// Host MemAvailable readable on Linux
 	avail := available_host_memory_bytes() or { panic(err) }
 	assert avail > 0

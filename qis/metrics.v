@@ -233,6 +233,10 @@ pub fn von_neumann_entropy(rho sim.DensityMatrix) !f64 {
 // partial_trace traces out the qubits listed in `trace_out`, preserving ascending little-endian order on remaining qubits.
 pub fn partial_trace(rho sim.DensityMatrix, trace_out []int, cfg sim.SimulationConfig) !sim.DensityMatrix {
 	n := rho.num_qubits
+	if n <= 0 || n > sim.max_density_matrix_slice_qubits || rho.dim != (1 << n)
+		|| rho.data.len != rho.dim * rho.dim {
+		return error('vql.qis: invalid input DensityMatrix dimensions (num_qubits=${n}, dim=${rho.dim}, data=${rho.data.len})')
+	}
 	if trace_out.len == 0 {
 		return sim.new_density_matrix_from_data(n, rho.data, cfg)
 	}

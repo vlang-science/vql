@@ -9,13 +9,20 @@ pub const default_max_memory_bytes = i64(512 * 1024 * 1024)
 // max_statevector_qubits is the hard upper bound on qubit count for StateVector memory estimation.
 pub const max_statevector_qubits = 60
 
+// max_statevector_slice_qubits is the maximum StateVector qubit count whose 2^n length fits in V's 32-bit slice length.
+pub const max_statevector_slice_qubits = 30
+
 // max_density_matrix_qubits is the hard upper bound on qubit count for DensityMatrix memory estimation.
 pub const max_density_matrix_qubits = 30
+
+// max_density_matrix_slice_qubits is the maximum DensityMatrix qubit count whose 4^n length fits in V's 32-bit slice length.
+pub const max_density_matrix_slice_qubits = 15
 
 // max_stabilizer_qubits is the hard upper bound on qubit count for StabilizerTableau estimation.
 pub const max_stabilizer_qubits = 32768
 
 const max_i64 = i64(9223372036854775807)
+const max_i32 = i64(2147483647)
 
 // SimulationConfig controls memory admission limits, host RAM clamping, and PRNG reproducibility.
 pub struct SimulationConfig {
@@ -101,9 +108,12 @@ pub fn estimate_stabilizer_bytes(num_qubits int) !i64 {
 	return side * side
 }
 
-// check_statevector_admission verifies that `estimate_statevector_bytes(num_qubits)` fits within `cfg`.
+// check_statevector_admission verifies that `estimate_statevector_bytes(num_qubits)` fits within `cfg` and 32-bit slice limits.
 pub fn check_statevector_admission(num_qubits int, cfg SimulationConfig) !i64 {
 	required := estimate_statevector_bytes(num_qubits)!
+	if num_qubits > max_statevector_slice_qubits {
+		return error('vql.sim: state-vector element count 2^${num_qubits} exceeds 32-bit slice element limit (${max_i32})')
+	}
 	limit := effective_memory_limit(cfg)
 	if limit <= 0 || required > limit {
 		return error('vql.sim: estimated state-vector memory ${required} bytes exceeds limit ${limit} bytes for ${num_qubits} qubits')
@@ -111,9 +121,12 @@ pub fn check_statevector_admission(num_qubits int, cfg SimulationConfig) !i64 {
 	return required
 }
 
-// check_density_matrix_admission verifies that `estimate_density_matrix_bytes(num_qubits)` fits within `cfg`.
+// check_density_matrix_admission verifies that `estimate_density_matrix_bytes(num_qubits)` fits within `cfg` and 32-bit slice limits.
 pub fn check_density_matrix_admission(num_qubits int, cfg SimulationConfig) !i64 {
 	required := estimate_density_matrix_bytes(num_qubits)!
+	if num_qubits > max_density_matrix_slice_qubits {
+		return error('vql.sim: density-matrix element count 4^${num_qubits} exceeds 32-bit slice element limit (${max_i32})')
+	}
 	limit := effective_memory_limit(cfg)
 	if limit <= 0 || required > limit {
 		return error('vql.sim: estimated density-matrix memory ${required} bytes exceeds limit ${limit} bytes for ${num_qubits} qubits')
@@ -121,9 +134,13 @@ pub fn check_density_matrix_admission(num_qubits int, cfg SimulationConfig) !i64
 	return required
 }
 
-// check_stabilizer_admission verifies that `estimate_stabilizer_bytes(num_qubits)` fits within `cfg`.
+// check_stabilizer_admission verifies that `estimate_stabilizer_bytes(num_qubits)` fits within `cfg` and 32-bit slice limits.
 pub fn check_stabilizer_admission(num_qubits int, cfg SimulationConfig) !i64 {
 	required := estimate_stabilizer_bytes(num_qubits)!
+	tableau_elems := (i64(2) * i64(num_qubits) + 1) * i64(num_qubits)
+	if tableau_elems > max_i32 {
+		return error('vql.sim: stabilizer tableau element count ${tableau_elems} exceeds 32-bit slice element limit (${max_i32})')
+	}
 	limit := effective_memory_limit(cfg)
 	if limit <= 0 || required > limit {
 		return error('vql.sim: estimated stabilizer memory ${required} bytes exceeds limit ${limit} bytes for ${num_qubits} qubits')

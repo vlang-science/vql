@@ -152,6 +152,11 @@ fn parse_reg_decl_qasm3(stmt string, prefix string) !(string, int) {
 	return after_prefix, 1
 }
 
+struct QasmRegSpan {
+	offset int
+	size   int
+}
+
 // from_qasm parses a subset of OpenQASM 2.0 and 3.0 source text into a `Circuit`.
 pub fn from_qasm(src string) !Circuit {
 	mut clean_lines := []string{}
@@ -168,8 +173,8 @@ pub fn from_qasm(src string) !Circuit {
 	joined := clean_lines.join('\n')
 	raw_stmts := joined.split(';')
 
-	mut qreg_offsets := map[string]int{}
-	mut creg_offsets := map[string]int{}
+	mut qreg_spans := map[string]QasmRegSpan{}
+	mut creg_spans := map[string]QasmRegSpan{}
 	mut total_qubits := 0
 	mut total_clbits := 0
 	mut pending_ops := []string{}
@@ -187,7 +192,13 @@ pub fn from_qasm(src string) !Circuit {
 			if size <= 0 {
 				return error('vql.core: qreg size must be positive')
 			}
-			qreg_offsets[name] = total_qubits
+			if name in qreg_spans {
+				return error('vql.core: duplicate quantum register "${name}"')
+			}
+			qreg_spans[name] = QasmRegSpan{
+				offset: total_qubits
+				size:   size
+			}
 			total_qubits += size
 			continue
 		}
@@ -196,7 +207,13 @@ pub fn from_qasm(src string) !Circuit {
 			if size <= 0 {
 				return error('vql.core: creg size must be positive')
 			}
-			creg_offsets[name] = total_clbits
+			if name in creg_spans {
+				return error('vql.core: duplicate classical register "${name}"')
+			}
+			creg_spans[name] = QasmRegSpan{
+				offset: total_clbits
+				size:   size
+			}
 			total_clbits += size
 			continue
 		}
@@ -205,7 +222,13 @@ pub fn from_qasm(src string) !Circuit {
 			if size <= 0 {
 				return error('vql.core: qubit register size must be positive')
 			}
-			qreg_offsets[name] = total_qubits
+			if name in qreg_spans {
+				return error('vql.core: duplicate quantum register "${name}"')
+			}
+			qreg_spans[name] = QasmRegSpan{
+				offset: total_qubits
+				size:   size
+			}
 			total_qubits += size
 			continue
 		}
@@ -214,7 +237,13 @@ pub fn from_qasm(src string) !Circuit {
 			if size <= 0 {
 				return error('vql.core: bit register size must be positive')
 			}
-			creg_offsets[name] = total_clbits
+			if name in creg_spans {
+				return error('vql.core: duplicate classical register "${name}"')
+			}
+			creg_spans[name] = QasmRegSpan{
+				offset: total_clbits
+				size:   size
+			}
 			total_clbits += size
 			continue
 		}
@@ -226,19 +255,25 @@ pub fn from_qasm(src string) !Circuit {
 	}
 
 	mut circ := new_circuit(total_qubits, total_clbits)!
-	resolve_q := fn [qreg_offsets] (tok string) !int {
+	resolve_q := fn [qreg_spans] (tok string) !int {
 		reg, idx := parse_indexed_ref(tok)!
-		base := qreg_offsets[reg] or {
+		span := qreg_spans[reg] or {
 			return error('vql.core: unknown quantum register "${reg}"')
 		}
-		return base + idx
+		if idx < 0 || idx >= span.size {
+			return error('vql.core: qubit index ${idx} out of bounds for register "${reg}" of size ${span.size}')
+		}
+		return span.offset + idx
 	}
-	resolve_c := fn [creg_offsets] (tok string) !int {
+	resolve_c := fn [creg_spans] (tok string) !int {
 		reg, idx := parse_indexed_ref(tok)!
-		base := creg_offsets[reg] or {
+		span := creg_spans[reg] or {
 			return error('vql.core: unknown classical register "${reg}"')
 		}
-		return base + idx
+		if idx < 0 || idx >= span.size {
+			return error('vql.core: classical bit index ${idx} out of bounds for register "${reg}" of size ${span.size}')
+		}
+		return span.offset + idx
 	}
 
 	for stmt in pending_ops {
@@ -313,83 +348,110 @@ pub fn from_qasm(src string) !Circuit {
 		}
 		match gate_name {
 			'id' {
+				if qs.len != 1 || params.len != 0 {
+					return error('vql.core: id requires 1 qubit and 0 parameters')
+				}
 				circ.i(qs[0])!
 			}
 			'x' {
+				if qs.len != 1 || params.len != 0 {
+					return error('vql.core: x requires 1 qubit and 0 parameters')
+				}
 				circ.x(qs[0])!
 			}
 			'y' {
+				if qs.len != 1 || params.len != 0 {
+					return error('vql.core: y requires 1 qubit and 0 parameters')
+				}
 				circ.y(qs[0])!
 			}
 			'z' {
+				if qs.len != 1 || params.len != 0 {
+					return error('vql.core: z requires 1 qubit and 0 parameters')
+				}
 				circ.z(qs[0])!
 			}
 			'h' {
+				if qs.len != 1 || params.len != 0 {
+					return error('vql.core: h requires 1 qubit and 0 parameters')
+				}
 				circ.h(qs[0])!
 			}
 			's' {
+				if qs.len != 1 || params.len != 0 {
+					return error('vql.core: s requires 1 qubit and 0 parameters')
+				}
 				circ.s(qs[0])!
 			}
 			'sdg' {
+				if qs.len != 1 || params.len != 0 {
+					return error('vql.core: sdg requires 1 qubit and 0 parameters')
+				}
 				circ.sdg(qs[0])!
 			}
 			't' {
+				if qs.len != 1 || params.len != 0 {
+					return error('vql.core: t requires 1 qubit and 0 parameters')
+				}
 				circ.t(qs[0])!
 			}
 			'tdg' {
+				if qs.len != 1 || params.len != 0 {
+					return error('vql.core: tdg requires 1 qubit and 0 parameters')
+				}
 				circ.tdg(qs[0])!
 			}
 			'rx' {
-				if params.len != 1 {
-					return error('vql.core: rx requires 1 parameter')
+				if qs.len != 1 || params.len != 1 {
+					return error('vql.core: rx requires 1 qubit and 1 parameter')
 				}
 				circ.rx(qs[0], params[0])!
 			}
 			'ry' {
-				if params.len != 1 {
-					return error('vql.core: ry requires 1 parameter')
+				if qs.len != 1 || params.len != 1 {
+					return error('vql.core: ry requires 1 qubit and 1 parameter')
 				}
 				circ.ry(qs[0], params[0])!
 			}
 			'rz' {
-				if params.len != 1 {
-					return error('vql.core: rz requires 1 parameter')
+				if qs.len != 1 || params.len != 1 {
+					return error('vql.core: rz requires 1 qubit and 1 parameter')
 				}
 				circ.rz(qs[0], params[0])!
 			}
 			'p', 'u1' {
-				if params.len != 1 {
-					return error('vql.core: ${gate_name} requires 1 parameter')
+				if qs.len != 1 || params.len != 1 {
+					return error('vql.core: ${gate_name} requires 1 qubit and 1 parameter')
 				}
 				circ.phase(qs[0], params[0])!
 			}
 			'cx', 'cnot' {
-				if qs.len != 2 {
-					return error('vql.core: cx requires 2 qubits')
+				if qs.len != 2 || params.len != 0 {
+					return error('vql.core: cx requires 2 qubits and 0 parameters')
 				}
 				circ.cx(qs[0], qs[1])!
 			}
 			'cy' {
-				if qs.len != 2 {
-					return error('vql.core: cy requires 2 qubits')
+				if qs.len != 2 || params.len != 0 {
+					return error('vql.core: cy requires 2 qubits and 0 parameters')
 				}
 				circ.cy(qs[0], qs[1])!
 			}
 			'cz' {
-				if qs.len != 2 {
-					return error('vql.core: cz requires 2 qubits')
+				if qs.len != 2 || params.len != 0 {
+					return error('vql.core: cz requires 2 qubits and 0 parameters')
 				}
 				circ.cz(qs[0], qs[1])!
 			}
 			'swap' {
-				if qs.len != 2 {
-					return error('vql.core: swap requires 2 qubits')
+				if qs.len != 2 || params.len != 0 {
+					return error('vql.core: swap requires 2 qubits and 0 parameters')
 				}
 				circ.swap(qs[0], qs[1])!
 			}
 			'ccx' {
-				if qs.len != 3 {
-					return error('vql.core: ccx requires 3 qubits')
+				if qs.len != 3 || params.len != 0 {
+					return error('vql.core: ccx requires 3 qubits and 0 parameters')
 				}
 				circ.ccx(qs[0], qs[1], qs[2])!
 			}
