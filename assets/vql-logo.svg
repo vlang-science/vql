@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="vql-title vql-desc">
+  <title id="vql-title">VQL — The V Quantum Library</title>
+  <desc id="vql-desc">Official V emblem framed inside a 3D Bloch sphere with meridian and equatorial quantum phase rings and state vector in cyan, teal, and violet on a transparent background.</desc>
+  <defs>
+    <linearGradient id="vql-v-left" x1="15%" y1="5%" x2="75%" y2="95%">
+      <stop offset="0%" stop-color="#6998D4"/>
+      <stop offset="100%" stop-color="#4A79B8"/>
+    </linearGradient>
+    <linearGradient id="vql-v-right" x1="85%" y1="5%" x2="25%" y2="95%">
+      <stop offset="0%" stop-color="#516E94"/>
+      <stop offset="100%" stop-color="#3B5373"/>
+    </linearGradient>
+    <linearGradient id="vql-cyan" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="vql-teal" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5EEAD4"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="vql-violet" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+    <linearGradient id="vql-sphere" x1="10%" y1="10%" x2="90%" y2="90%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#8B74D6"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="vql-equator" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#2DD4BF"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+
+    <!-- Knockout on V where front equatorial ring & state-vector tip weave over -->
+    <mask id="vql-v-knockout" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="white"/>
+      <path d="M 75.5 301.0 A 186.0 56.0 -14 0 0 436.5 211.0" fill="none" stroke="black" stroke-width="28" stroke-linecap="round"/>
+      <line x1="256" y1="256" x2="378" y2="134" stroke="black" stroke-width="22" stroke-linecap="round"/>
+    </mask>
+
+    <!-- Knockout on back Bloch meridian, back equator, and axis behind V -->
+    <mask id="vql-back-knockout" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="white"/>
+      <g transform="translate(119, 126) scale(0.55)" fill="black" stroke="black" stroke-width="20" stroke-linejoin="round">
+        <path d="M 318.422 453.543 L 463.705 49.541 C 466.168 42.689 462.285 37.693 455.037 38.392 L 340.786 49.398 C 333.539 50.097 325.71 56.246 323.316 63.121 L 188.843 449.216 C 186.447 456.091 190.414 461.673 197.695 461.673 L 308.901 461.673 C 312.541 461.673 316.497 458.893 317.729 455.466 L 318.422 453.543 Z"/>
+        <path d="M 44.963 38.392 L 159.214 49.398 C 166.461 50.097 174.298 56.243 176.704 63.115 L 314.022 455.448 C 315.224 458.885 313.245 461.673 309.604 461.673 L 197.695 461.673 C 190.414 461.673 182.502 456.111 180.038 449.259 L 36.295 49.541 C 33.832 42.689 37.715 37.693 44.963 38.392 Z"/>
+      </g>
+    </mask>
+  </defs>
+
+  <!-- 1. Back Bloch geometry: quantization Z axis, meridian, and back equator -->
+  <g mask="url(#vql-back-knockout)" fill="none" stroke-linecap="round">
+    <line x1="256" y1="66" x2="256" y2="446" stroke="#7B93B2" stroke-width="7" stroke-dasharray="10 10" opacity="0.52"/>
+    <ellipse cx="256" cy="256" rx="76" ry="186" stroke="url(#vql-violet)" stroke-width="9" stroke-dasharray="12 10" opacity="0.58"/>
+    <path d="M 75.5 301.0 A 186.0 56.0 -14 0 1 436.5 211.0" stroke="url(#vql-equator)" stroke-width="13" opacity="0.55"/>
+  </g>
+
+  <!-- 2. Outer Bloch sphere boundary -->
+  <circle cx="256" cy="256" r="186" fill="none" stroke="url(#vql-sphere)" stroke-width="16"/>
+
+  <!-- 3. Official V emblem -->
+  <g mask="url(#vql-v-knockout)">
+    <g transform="translate(119, 126) scale(0.55)">
+      <path d="M 318.422 453.543 L 463.705 49.541 C 466.168 42.689 462.285 37.693 455.037 38.392 L 340.786 49.398 C 333.539 50.097 325.71 56.246 323.316 63.121 L 188.843 449.216 C 186.447 456.091 190.414 461.673 197.695 461.673 L 308.901 461.673 C 312.541 461.673 316.497 458.893 317.729 455.466 L 318.422 453.543 Z" fill="url(#vql-v-right)"/>
+      <path d="M 244.0 278.0 L 258.5 268.0 L 323.5 453.0 L 309.0 461.673 L 300.0 456.0 Z" fill="#1E2D40" opacity="0.28"/>
+      <path d="M 44.963 38.392 L 159.214 49.398 C 166.461 50.097 174.298 56.243 176.704 63.115 L 314.022 455.448 C 315.224 458.885 313.245 461.673 309.604 461.673 L 197.695 461.673 C 190.414 461.673 182.502 456.111 180.038 449.259 L 36.295 49.541 C 33.832 42.689 37.715 37.693 44.963 38.392 Z" fill="url(#vql-v-left)"/>
+    </g>
+  </g>
+
+  <!-- 4. Front Bloch equatorial phase ring weaving cleanly over V -->
+  <path d="M 75.5 301.0 A 186.0 56.0 -14 0 0 436.5 211.0" fill="none" stroke="url(#vql-equator)" stroke-width="15" stroke-linecap="round"/>
+
+  <!-- 5. Quantum state vector |psi> arrow from Bloch center -->
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <line x1="256" y1="256" x2="372" y2="140" stroke="url(#vql-teal)" stroke-width="11"/>
+    <polygon points="392,120 354,132 380,158" fill="url(#vql-teal)"/>
+  </g>
+
+  <!-- 6. Bloch pole & phase reference nodes -->
+  <g>
+    <circle cx="256" cy="70" r="18" fill="url(#vql-cyan)"/>
+    <circle cx="256" cy="70" r="6.8" fill="#FFFFFF" opacity="0.92"/>
+    <circle cx="256" cy="442" r="18" fill="url(#vql-violet)"/>
+    <circle cx="256" cy="442" r="6.8" fill="#FFFFFF" opacity="0.92"/>
+    <circle cx="75.5" cy="301" r="12" fill="url(#vql-teal)"/>
+    <circle cx="75.5" cy="301" r="4.5" fill="#FFFFFF" opacity="0.92"/>
+    <circle cx="436.5" cy="211" r="12" fill="url(#vql-violet)"/>
+    <circle cx="436.5" cy="211" r="4.5" fill="#FFFFFF" opacity="0.92"/>
+    <circle cx="256" cy="256" r="10" fill="url(#vql-teal)"/>
+    <circle cx="256" cy="256" r="3.8" fill="#FFFFFF" opacity="0.95"/>
+  </g>
+</svg>
