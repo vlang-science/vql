@@ -62,7 +62,6 @@ pub fn euler_zyz_from_unitary(u []complex.Complex) !EulerZYZ {
 	inv_phase := complex.complex(math.cos(-half_det), math.sin(-half_det))
 	// su2 = det^{-1/2} * u has determinant +1
 	su00 := u[0] * inv_phase
-	su01 := u[1] * inv_phase
 	su10 := u[2] * inv_phase
 
 	c00 := su00.abs()
@@ -72,9 +71,8 @@ pub fn euler_zyz_from_unitary(u []complex.Complex) !EulerZYZ {
 	mut phi := 0.0
 	mut lam := 0.0
 	if c00 < 1e-12 {
-		// theta ~ pi: su10 = e^{i*(phi-lam)/2}, su01 = -e^{-i*(phi-lam)/2}
-		diff := su10.angle() - su01.angle() - math.pi
-		phi = diff
+		// theta ~ pi: su10 = e^{i*(phi-lam)/2}; fixing lam = 0 gives phi = 2*arg(su10) without 2*pi branch cut flips
+		phi = 2.0 * su10.angle()
 		lam = 0.0
 	} else if c10 < 1e-12 {
 		// theta ~ 0: su00 = e^{-i*(phi+lam)/2}

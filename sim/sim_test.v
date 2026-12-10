@@ -311,4 +311,19 @@ fn test_trajectories_converge_to_density_matrix() {
 		assert math.abs(traj.mean_probs[i] - dm_probs[i]) < 0.03
 		assert math.abs(avg_dm.get(i, i).re - dm.get(i, i).re) < 0.03
 	}
+
+	// Duplicate target qubits in sample_kraus_branch must be rejected
+	mut sv_dup := new_statevector(2, SimulationConfig{
+		use_seed: true
+		seed:     1
+	}) or { panic(err) }
+	cx_mat := (core.gate_cx(0, 1) or { panic(err) }).matrix() or { panic(err) }
+	ch2 := KrausChannel{
+		name:       'unitary_cx'
+		num_qubits: 2
+		operators:  [cx_mat]
+	}
+	if _ := sv_dup.sample_kraus_branch(ch2, [0, 0]) {
+		assert false
+	}
 }

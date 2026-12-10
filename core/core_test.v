@@ -224,8 +224,11 @@ fn test_euler_zyz_and_kak_decomposition() {
 	for g in [
 		gate_h(0) or { panic(err) },
 		gate_x(0) or { panic(err) },
+		gate_y(0) or { panic(err) },
+		gate_z(0) or { panic(err) },
 		gate_s(0) or { panic(err) },
 		gate_t(0) or { panic(err) },
+		gate_rx(0, math.pi) or { panic(err) },
 		gate_rx(0, 1.23) or { panic(err) },
 		gate_ry(0, -0.77) or { panic(err) },
 		gate_rz(0, 2.41) or { panic(err) },

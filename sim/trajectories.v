@@ -65,9 +65,15 @@ pub fn (mut sv StateVector) sample_kraus_branch(channel KrausChannel, targets []
 	if targets.len != channel.num_qubits {
 		return error('vql.sim: Kraus channel "${channel.name}" expects ${channel.num_qubits} targets, got ${targets.len}')
 	}
-	for q in targets {
+	for i in 0 .. targets.len {
+		q := targets[i]
 		if q < 0 || q >= sv.num_qubits {
 			return error('vql.sim: trajectory Kraus target ${q} out of range [0, ${sv.num_qubits - 1}]')
+		}
+		for j in i + 1 .. targets.len {
+			if targets[j] == q {
+				return error('vql.sim: duplicate target qubit ${q} in Kraus trajectory channel')
+			}
 		}
 	}
 	if !channel.is_cptp(1e-9) {
