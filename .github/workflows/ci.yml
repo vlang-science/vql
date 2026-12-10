@@ -1,0 +1,63 @@
+name: VQL Continuous Integration
+
+permissions:
+  contents: read
+
+env:
+  VJOBS: "1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test-linux:
+    name: CI Gate (${{ matrix.os }} ${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            mode: default
+            flags: ""
+          - os: ubuntu-24.04
+            mode: prod
+            flags: "--prod"
+    steps:
+      - name: Checkout VQL
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: vql
+
+      - name: Setup V
+        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
+        with:
+          version: 60dc7622e6bc12996707172281b0e2dc8ee8445a
+
+      - name: Setup VQL module
+        run: |
+          mkdir -p ~/.vmodules
+          mv ./vql ~/.vmodules/vql
+
+      - name: Run sequential package tests
+        run: |
+          cd ~/.vmodules
+          "$HOME/.vmodules/vql/bin/test" ${{ matrix.flags }}
+
+      - name: Run NumPy differential verification
+        if: matrix.mode == 'default'
+        run: |
+          python3 -m pip install --quiet numpy
+          python3 "$HOME/.vmodules/vql/tools/verify_numpy.py"

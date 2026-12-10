@@ -1,0 +1,89 @@
+module algo
+
+import math
+import vql.core
+import vql.sim
+
+fn approx_eq(a f64, b f64, tol f64) bool {
+	return math.abs(a - b) <= tol
+}
+
+fn test_bell_and_ghz_circuits() {
+	bell := bell_pair(0, 1) or { panic(err) }
+	sv_b := sim.simulate_statevector(bell, sim.SimulationConfig{}) or { panic(err) }
+	pb := sv_b.probabilities()
+	assert approx_eq(pb[0], 0.5, 1e-12)
+	assert approx_eq(pb[3], 0.5, 1e-12)
+
+	ghz := ghz_state(4) or { panic(err) }
+	sv_g := sim.simulate_statevector(ghz, sim.SimulationConfig{}) or { panic(err) }
+	pg := sv_g.probabilities()
+	assert approx_eq(pg[0], 0.5, 1e-12)
+	assert approx_eq(pg[15], 0.5, 1e-12)
+}
+
+fn test_qft_and_iqft_roundtrip_and_dft() {
+	// Prepare |1> (|001> in little-endian: q_0 = 1) then QFT(3) -> uniform probabilities 1/8 with exact DFT phases
+	mut prep := core.new_circuit(3, 0) or { panic(err) }
+	prep.x(0) or { panic(err) }
+	qft3 := qft(3, true) or { panic(err) }
+	iqft3 := iqft(3, true) or { panic(err) }
+
+	c_qft := prep.compose(qft3) or { panic(err) }
+	sv_qft := sim.simulate_statevector(c_qft, sim.SimulationConfig{}) or { panic(err) }
+	inv_sqrt8 := 1.0 / math.sqrt(8.0)
+	for k in 0 .. 8 {
+		angle := 2.0 * math.pi * f64(k) / 8.0
+		assert approx_eq(sv_qft.amplitudes[k].re, inv_sqrt8 * math.cos(angle), 1e-11)
+		assert approx_eq(sv_qft.amplitudes[k].im, inv_sqrt8 * math.sin(angle), 1e-11)
+	}
+
+	// QFT followed by IQFT restores |1>
+	c_rt := c_qft.compose(iqft3) or { panic(err) }
+	sv_rt := sim.simulate_statevector(c_rt, sim.SimulationConfig{}) or { panic(err) }
+	assert approx_eq(sv_rt.probability_of(1) or { panic(err) }, 1.0, 1e-11)
+}
+
+fn test_deutsch_jozsa_constant_and_balanced() {
+	dj_const := deutsch_jozsa(3, false, 0) or { panic(err) }
+	mut sv_c := sim.new_statevector(dj_const.num_qubits, sim.SimulationConfig{
+		use_seed: true
+		seed:     1
+	}) or { panic(err) }
+	bits_c := sv_c.apply_circuit(dj_const) or { panic(err) }
+	assert bits_c == [0, 0, 0]
+
+	dj_bal := deutsch_jozsa(3, true, 0b101) or { panic(err) }
+	mut sv_b := sim.new_statevector(dj_bal.num_qubits, sim.SimulationConfig{
+		use_seed: true
+		seed:     1
+	}) or { panic(err) }
+	bits_b := sv_b.apply_circuit(dj_bal) or { panic(err) }
+	assert bits_b == [1, 0, 1]
+}
+
+fn test_grover_search_2_3_and_4_qubits() {
+	// 2 qubits, 1 iteration finds marked state with probability 1.0
+	g2 := grover_search(2, 2, 1) or { panic(err) }
+	sv2 := sim.simulate_statevector(g2, sim.SimulationConfig{}) or { panic(err) }
+	assert approx_eq(sv2.probability_of(2) or { panic(err) }, 1.0, 1e-11)
+
+	// 3 qubits, 2 iterations finds marked state 5 with probability > 0.945
+	g3 := grover_search(3, 5, 2) or { panic(err) }
+	sv3 := sim.simulate_statevector(g3, sim.SimulationConfig{}) or { panic(err) }
+	assert (sv3.probability_of(5) or { panic(err) }) > 0.94
+
+	// 4 qubits, 3 iterations finds marked state 11 (ancillas uncomputed to 0 -> index 11!)
+	g4 := grover_search(4, 11, 3) or { panic(err) }
+	sv4 := sim.simulate_statevector(g4, sim.SimulationConfig{}) or { panic(err) }
+	assert (sv4.probability_of(11) or { panic(err) }) > 0.95
+}
+
+fn test_vqe_ansatz_shape_and_simulation() {
+	params := [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+	ans := vqe_hardware_efficient_ansatz(3, 1, params) or { panic(err) }
+	assert ans.num_qubits == 3
+	assert ans.gate_count() == 8 // 3 + 2 + 3
+	sv := sim.simulate_statevector(ans, sim.SimulationConfig{}) or { panic(err) }
+	assert approx_eq(sv.norm(), 1.0, 1e-12)
+}

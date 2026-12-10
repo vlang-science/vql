@@ -1,0 +1,120 @@
+module core
+
+import math
+
+fn approx_eq(a f64, b f64, tol f64) bool {
+	return math.abs(a - b) <= tol
+}
+
+fn check_unitary(g Gate) ! {
+	m := g.matrix()!
+	dim := 1 << g.arity()
+	assert m.len == dim * dim
+	for r in 0 .. dim {
+		for c in 0 .. dim {
+			mut sum_re := 0.0
+			mut sum_im := 0.0
+			for k in 0 .. dim {
+				a := m[k * dim + r].conjugate()
+				b := m[k * dim + c]
+				prod := a * b
+				sum_re += prod.re
+				sum_im += prod.im
+			}
+			expected := if r == c { 1.0 } else { 0.0 }
+			assert approx_eq(sum_re, expected, 1e-12)
+			assert approx_eq(sum_im, 0.0, 1e-12)
+		}
+	}
+}
+
+fn test_canonical_little_endian_ordering() {
+	assert bit_mask(0) or { panic(err) } == u64(1)
+	assert bit_mask(3) or { panic(err) } == u64(8)
+	assert get_qubit_bit(0b0101, 0) == 1
+	assert get_qubit_bit(0b0101, 1) == 0
+	assert get_qubit_bit(0b0101, 2) == 1
+	assert set_qubit_bit(0, 2, 1) == 4
+	assert set_qubit_bit(0b111, 1, 0) == 0b101
+	assert basis_label_le(0b01, 2) == '01'
+	assert basis_label_le(0b10, 2) == '10'
+}
+
+fn test_gate_unitarity_and_controlled_little_endian_layout() {
+	gates := [
+		gate_i(0) or { panic(err) },
+		gate_x(0) or { panic(err) },
+		gate_y(0) or { panic(err) },
+		gate_z(0) or { panic(err) },
+		gate_h(0) or { panic(err) },
+		gate_s(0) or { panic(err) },
+		gate_sdg(0) or { panic(err) },
+		gate_t(0) or { panic(err) },
+		gate_tdg(0) or { panic(err) },
+		gate_rx(0, 0.7) or { panic(err) },
+		gate_ry(0, -1.2) or { panic(err) },
+		gate_rz(0, 2.1) or { panic(err) },
+		gate_phase(0, 0.9) or { panic(err) },
+		gate_cx(0, 1) or { panic(err) },
+		gate_cy(0, 1) or { panic(err) },
+		gate_cz(0, 1) or { panic(err) },
+		gate_swap(0, 1) or { panic(err) },
+		gate_ccx(0, 1, 2) or { panic(err) },
+		gate_crx(0, 1, 0.5) or { panic(err) },
+		gate_cry(0, 1, 1.1) or { panic(err) },
+		gate_crz(0, 1, -0.4) or { panic(err) },
+	]
+	for g in gates {
+		check_unitary(g) or { panic(err) }
+	}
+
+	// CX(ctrl=0, tgt=1): local index 1 (ctrl=1, tgt=0) -> local index 3 (ctrl=1, tgt=1)
+	cx_m := (gate_cx(0, 1) or { panic(err) }).matrix() or { panic(err) }
+	assert approx_eq(cx_m[3 * 4 + 1].re, 1.0, 1e-12)
+	assert approx_eq(cx_m[1 * 4 + 3].re, 1.0, 1e-12)
+	assert approx_eq(cx_m[2 * 4 + 2].re, 1.0, 1e-12)
+}
+
+fn test_circuit_builder_depth_compose_inverse() {
+	mut c := new_circuit(3, 3) or { panic(err) }
+	c.h(0) or { panic(err) }
+	c.cx(0, 1) or { panic(err) }
+	c.rz(2, math.pi / 4.0) or { panic(err) }
+	c.ccx(0, 1, 2) or { panic(err) }
+	assert c.gate_count() == 4
+	assert c.depth() == 3
+
+	inv := c.inverse() or { panic(err) }
+	assert inv.gate_count() == 4
+	assert inv.ops[0].gate.kind == .ccx
+	assert inv.ops[1].gate.kind == .rz
+	assert approx_eq(inv.ops[1].gate.params[0], -math.pi / 4.0, 1e-12)
+
+	composed := c.compose(inv) or { panic(err) }
+	assert composed.gate_count() == 8
+}
+
+fn test_qasm2_and_qasm3_roundtrip() {
+	mut c := new_circuit(3, 3) or { panic(err) }
+	c.h(0) or { panic(err) }
+	c.cx(0, 1) or { panic(err) }
+	c.rz(2, math.pi / 2.0) or { panic(err) }
+	c.phase(1, 0.25) or { panic(err) }
+	c.ccx(0, 1, 2) or { panic(err) }
+	c.measure_all() or { panic(err) }
+
+	q2 := c.to_qasm(.qasm2)
+	assert q2.contains('OPENQASM 2.0;')
+	assert q2.contains('measure q[0] -> c[0];')
+	p2 := from_qasm(q2) or { panic(err) }
+	assert p2.num_qubits == 3
+	assert p2.num_clbits == 3
+	assert p2.ops.len == c.ops.len
+
+	q3 := c.to_qasm(.qasm3)
+	assert q3.contains('OPENQASM 3.0;')
+	assert q3.contains('c[0] = measure q[0];')
+	p3 := from_qasm(q3) or { panic(err) }
+	assert p3.num_qubits == 3
+	assert p3.ops.len == c.ops.len
+}
