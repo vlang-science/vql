@@ -1,4 +1,31 @@
-# VQL — The V Quantum Library
+<div align="center">
+  <p>
+    <img
+        width="188"
+        height="188"
+        src="assets/vql-logo.svg"
+        alt="VQL quantum computing logo"
+    >
+  </p>
+  <h1>VQL — The V Quantum Library</h1>
+
+[Vlang Science](https://github.com/vlang-science) |
+[vlang.io](https://vlang.io) |
+[Portal](https://vlang-science.github.io/vql/) |
+[Project #4](https://github.com/orgs/vlang-science/projects/4) |
+[Architecture](./docs/ARCHITECTURE.md) |
+[Roadmap](./ROADMAP.md) |
+[Examples](./examples/) |
+[Benchmarks](./benchmarks/) |
+[Releases](https://github.com/vlang-science/vql/releases)
+
+[![VQL CI][cibadge]][ciurl]
+[![V Lint][lintbadge]][linturl]
+[![Danger PR Policy][dangerbadge]][dangerurl]
+[![License: MIT][licensebadge]][licenseurl]
+[![Project #4 Roadmap][projbadge]][projurl]
+
+</div>
 
 Pure-V quantum computing library providing canonical circuit construction, Euler/KAK synthesis,
 OOM-safe state-vector, density-matrix, Clifford stabilizer, quantum-trajectory, and bounded Matrix
@@ -52,6 +79,8 @@ fn main() {
 
 ## Examples, Benchmarks, and Verification
 
+- **Portal & API Docs:** [`vlang-science.github.io/vql/`](https://vlang-science.github.io/vql/)
+- **Roadmap Board:** [GitHub Project #4 (VQL Quantum Computing & QEC)](https://github.com/orgs/vlang-science/projects/4)
 - **9 Runnable Examples:** see [`examples/README.md`](examples/README.md).
 - **Reproducible Benchmarks:** see [`benchmarks/README.md`](benchmarks/README.md).
 
@@ -78,3 +107,14 @@ governance.
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
+
+[cibadge]: https://github.com/vlang-science/vql/actions/workflows/ci.yml/badge.svg
+[ciurl]: https://github.com/vlang-science/vql/actions/workflows/ci.yml
+[lintbadge]: https://github.com/vlang-science/vql/actions/workflows/v-lint.yml/badge.svg
+[linturl]: https://github.com/vlang-science/vql/actions/workflows/v-lint.yml
+[dangerbadge]: https://github.com/vlang-science/vql/actions/workflows/danger.yml/badge.svg
+[dangerurl]: https://github.com/vlang-science/vql/actions/workflows/danger.yml
+[licensebadge]: https://img.shields.io/badge/License-MIT-blue.svg
+[licenseurl]: LICENSE
+[projbadge]: https://img.shields.io/badge/Project-%234%20VQL%20Roadmap-6f42c1
+[projurl]: https://github.com/orgs/vlang-science/projects/4

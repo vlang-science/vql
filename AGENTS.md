@@ -30,8 +30,9 @@ Computing library** in the Vlang Science stack (`ADR-001`, `ADR-003`).
 | `qec/` | Symplectic `PauliString`, bit/phase-flip, Steane, Surface-3, Shor `[[9,1,3]]`, CSS builder, decoders, `logical_error_rate` | Verified across single-qubit & multi-distance codes |
 | `examples/` | 9 standalone runnable `main.v` quantum programs + `examples/README.md` | Compiled & executed by `bin/test` |
 | `benchmarks/` | Reproducible `-prod` benchmarks (`vql_bench.v`, `run_benchmarks.py`, `benchmarks/README.md`) | Warm-up outside timing loops |
-| `bin/`, `tools/`, `.github/` | Sequential package runner (`bin/test`), `tools/audit_public_docs.py`, `tools/verify_numpy.py`, Danger.js, CI workflows | |
-| `docs/` | Architecture guide and ADRs (`ADR-001`, `ADR-003`, `ADR-005`) | |
+| `assets/` | Brand vector/raster logos (`vql-logo.svg`, `vql-logo.png`) | Used by `README.md` and portal |
+| `bin/`, `tools/`, `.github/` | Sequential runner (`bin/test`), `audit_public_docs.py`, `verify_numpy.py`, Danger.js, templates | |
+| `docs/` | Architecture guide and ADRs (`ADR-001`, `ADR-003`, `ADR-005`) | Tracked on [Project #4](https://github.com/orgs/vlang-science/projects/4) |
 
 Do **not** introduce new top-level directories or `*/v.mod` submodules without updating this map,
 `docs/ARCHITECTURE.md`, and `knownTopLevelDirs` in `.github/danger/danger-core.mjs`.

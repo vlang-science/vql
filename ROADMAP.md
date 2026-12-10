@@ -2,7 +2,9 @@
 
 > **How to contribute:** pick an open scoped issue below, or open a new feature request before
 > writing code or opening a PR. Every PR must link an issue (`Closes #n`, `Fixes #n`, `Resolves #n`,
-> `Refs #n`, or `Part of #n`) outside HTML comments in the PR description. See
+> `Refs #n`, or `Part of #n`) outside HTML comments in the PR description. Milestones are tracked
+> on [GitHub Project #4 (VQL Quantum Computing & QEC)](https://github.com/orgs/vlang-science/projects/4)
+> and published at [`vlang-science.github.io/vql/`](https://vlang-science.github.io/vql/). See
 > [`AGENTS.md`](AGENTS.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and
 > [`MAINTAINERS.md`](MAINTAINERS.md).
 
