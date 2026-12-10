@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Sequential single-package test runner for vql (workstation & CI memory safe).
+# Sequential single-package test and example runner for vql (workstation & CI memory safe).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VQL_ROOT="$(dirname "${SCRIPT_DIR}")"
@@ -10,13 +10,17 @@ VQL_DIRNAME="$(basename "${VQL_ROOT}")"
 
 prod_mode=0
 stats_mode=0
+skip_examples=0
+examples_only=0
 
 for arg in "$@"; do
     case "${arg}" in
         --prod) prod_mode=1 ;;
         --stats) stats_mode=1 ;;
+        --skip-examples) skip_examples=1 ;;
+        --examples-only) examples_only=1 ;;
         -h|--help)
-            echo "Usage: bin/test [--prod] [--stats]"
+            echo "Usage: bin/test [--prod] [--stats] [--skip-examples] [--examples-only]"
             exit 0
             ;;
         *)
@@ -25,6 +29,11 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+if [[ ${examples_only} -eq 1 && ${skip_examples} -eq 1 ]]; then
+    echo "Error: --examples-only cannot be combined with --skip-examples" >&2
+    exit 2
+fi
 
 flags=(-no-parallel -cc gcc)
 if [[ ${prod_mode} -eq 1 ]]; then
@@ -37,13 +46,25 @@ if [[ ${stats_mode} -eq 1 ]]; then
     flags+=(-stats)
 fi
 
-packages=(core sim qis algo qec)
+if [[ ${examples_only} -eq 0 ]]; then
+    packages=(core sim qis algo qec)
+    cd "${VMODULES_PARENT}"
+    for pkg in "${packages[@]}"; do
+        echo "==> Testing ./${VQL_DIRNAME}/${pkg}"
+        VJOBS=1 v "${flags[@]}" test "./${VQL_DIRNAME}/${pkg}"
+    done
+    find "${VQL_ROOT}" -type f \( -name '*_test' -o -name '*_test.exe' \) -delete
+    echo "All VQL package tests passed."
+fi
 
-cd "${VMODULES_PARENT}"
-for pkg in "${packages[@]}"; do
-    echo "==> Testing ./${VQL_DIRNAME}/${pkg}"
-    VJOBS=1 v "${flags[@]}" test "./${VQL_DIRNAME}/${pkg}"
-done
-
-find "${VQL_ROOT}" -type f \( -name '*_test' -o -name '*_test.exe' \) -delete
-echo "All VQL package tests passed."
+if [[ ${skip_examples} -eq 0 ]]; then
+    cd "${VMODULES_PARENT}"
+    while IFS= read -r -d '' file; do
+        echo "==> Compiling & running example: ${file}"
+        out_bin="${file}.bin"
+        VJOBS=1 v "${flags[@]}" -o "${out_bin}" "${file}"
+        "${out_bin}" > /dev/null
+        rm -f "${out_bin}"
+    done < <(find "${VQL_ROOT}/examples" -type f -name 'main.v' -print0 | sort -z)
+    echo "All VQL examples compiled and ran cleanly."
+fi

@@ -3,6 +3,7 @@ export const VQL_DANGER_CONFIG = {
 	knownTopLevelDirs: [
 		'.github',
 		'algo',
+		'benchmarks',
 		'bin',
 		'core',
 		'docs',

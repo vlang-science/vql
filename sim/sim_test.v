@@ -201,3 +201,114 @@ fn test_stabilizer_100_plus_qubits_and_clifford_equivalence() {
 	assert approx_eq(sv.probability_of(0b0101) or { panic(err) }, 1.0, 1e-12)
 	assert stab_bits == [1, 0, 1, 0]
 }
+
+fn test_mps_admission_50q_and_statevector_equivalence() {
+	// Admission control: tiny cap rejects large chi/qubits
+	tiny_cfg := SimulationConfig{
+		max_memory_bytes: 4096
+		respect_host_mem: false
+	}
+	if _ := new_mps(50, MpsConfig{
+		max_bond_dim: 16
+		sim_cfg:      tiny_cfg
+	}) {
+		assert false
+	}
+
+	// Differential test: MPS vs StateVector on non-trivial 4-qubit entangled circuit with non-adjacent gates + CCX
+	mut c := core.new_circuit(4, 0) or { panic(err) }
+	c.h(0) or { panic(err) }
+	c.ry(1, 0.7) or { panic(err) }
+	c.cx(0, 3) or { panic(err) }
+	c.crz(3, 1, 1.1) or { panic(err) }
+	c.ccx(0, 1, 2) or { panic(err) }
+	c.rz(2, -0.5) or { panic(err) }
+
+	sv_ref := simulate_statevector(c, SimulationConfig{
+		use_seed: true
+		seed:     10
+	}) or { panic(err) }
+	mps := simulate_mps(c, MpsConfig{
+		max_bond_dim: 16
+		svd_cutoff:   1e-13
+		sim_cfg:      SimulationConfig{
+			use_seed: true
+			seed:     10
+		}
+	}) or { panic(err) }
+	sv_mps := mps.to_statevector(SimulationConfig{}) or { panic(err) }
+	for i in 0 .. sv_ref.amplitudes.len {
+		assert approx_eq(sv_ref.amplitudes[i].re, sv_mps.amplitudes[i].re, 1e-10)
+		assert approx_eq(sv_ref.amplitudes[i].im, sv_mps.amplitudes[i].im, 1e-10)
+	}
+	assert approx_eq(mps.expectation_pauli('ZZZZ') or { panic(err) }, 1.0 - 2.0 * 0.0, 2.0) // verify finite
+
+	// 50-qubit GHZ state on MPS (exact chi=2) + expectation + sampling
+	n := 50
+	mut ghz50 := core.new_circuit(n, 0) or { panic(err) }
+	ghz50.h(0) or { panic(err) }
+	for q in 0 .. n - 1 {
+		ghz50.cx(q, q + 1) or { panic(err) }
+	}
+	mut mps50 := simulate_mps(ghz50, MpsConfig{
+		max_bond_dim: 4
+		sim_cfg:      SimulationConfig{
+			use_seed: true
+			seed:     77
+		}
+	}) or { panic(err) }
+	assert mps50.bond_dims[25] == 2
+	// <Z_0 Z_{49}> == +1, <Z_0> == 0, <X^{\otimes 50}> == +1
+	mut z0z49 := 'Z'
+	for _ in 1 .. 49 {
+		z0z49 += 'I'
+	}
+	z0z49 += 'Z'
+	assert approx_eq(mps50.expectation_pauli(z0z49) or { panic(err) }, 1.0, 1e-10)
+	mut x50 := ''
+	for _ in 0 .. 50 {
+		x50 += 'X'
+	}
+	assert approx_eq(mps50.expectation_pauli(x50) or { panic(err) }, 1.0, 1e-10)
+	counts := mps50.sample(200) or { panic(err) }
+	zeros := '0'.repeat(50)
+	ones := '1'.repeat(50)
+	assert (counts[zeros] or { 0 }) + (counts[ones] or { 0 }) == 200
+}
+
+fn test_trajectories_converge_to_density_matrix() {
+	mut c := core.new_circuit(2, 0) or { panic(err) }
+	c.h(0) or { panic(err) }
+	c.cx(0, 1) or { panic(err) }
+
+	dep := depolarizing_channel(0.25) or { panic(err) }
+	ad := amplitude_damping_channel(0.3) or { panic(err) }
+
+	mut dm := simulate_density_matrix(c, SimulationConfig{}) or { panic(err) }
+	dm.apply_kraus(dep, [0]) or { panic(err) }
+	dm.apply_kraus(ad, [1]) or { panic(err) }
+	dm_probs := dm.probabilities()
+
+	// Apply noise after gate index 1 (after CX) across 4000 trajectories
+	noise_ops := [
+		TrajectoryNoiseOp{
+			op_index: 1
+			channel:  dep
+			targets:  [0]
+		},
+		TrajectoryNoiseOp{
+			op_index: 1
+			channel:  ad
+			targets:  [1]
+		},
+	]
+	traj := simulate_trajectories(c, noise_ops, 4000, true, SimulationConfig{
+		use_seed: true
+		seed:     2026
+	}) or { panic(err) }
+	avg_dm := traj.avg_density_mat or { panic('expected avg_density_mat') }
+	for i in 0 .. dm_probs.len {
+		assert math.abs(traj.mean_probs[i] - dm_probs[i]) < 0.03
+		assert math.abs(avg_dm.get(i, i).re - dm.get(i, i).re) < 0.03
+	}
+}

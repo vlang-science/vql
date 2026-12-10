@@ -51,12 +51,12 @@ jobs:
           mkdir -p ~/.vmodules
           mv ./vql ~/.vmodules/vql
 
-      - name: Run sequential package tests
+      - name: Run sequential package tests and examples
         run: |
           cd ~/.vmodules
           "$HOME/.vmodules/vql/bin/test" ${{ matrix.flags }}
 
-      - name: Run NumPy differential verification
+      - name: Run NumPy differential verification and benchmarks smoke
         if: matrix.mode == 'default'
         run: |
           python3 -m pip install --quiet numpy

@@ -2,6 +2,7 @@ module algo
 
 import math
 import vql.core
+import vql.qis
 import vql.sim
 
 fn approx_eq(a f64, b f64, tol f64) bool {
@@ -86,4 +87,67 @@ fn test_vqe_ansatz_shape_and_simulation() {
 	assert ans.gate_count() == 8 // 3 + 2 + 3
 	sv := sim.simulate_statevector(ans, sim.SimulationConfig{}) or { panic(err) }
 	assert approx_eq(sv.norm(), 1.0, 1e-12)
+}
+
+fn test_teleportation_qpe_bv_qaoa_shor_and_vqe() {
+	// 1. Quantum Teleportation preserves arbitrary state with fidelity 1.0
+	theta := 1.17
+	phi := -0.83
+	mut ref_c := core.new_circuit(1, 0) or { panic(err) }
+	ref_c.ry(0, theta) or { panic(err) }
+	ref_c.rz(0, phi) or { panic(err) }
+	dm_ref := sim.simulate_density_matrix(ref_c, sim.SimulationConfig{}) or { panic(err) }
+
+	tele := teleportation_circuit(theta, phi) or { panic(err) }
+	dm_tele := sim.simulate_density_matrix(tele, sim.SimulationConfig{}) or { panic(err) }
+	dm_bob := qis.partial_trace(dm_tele, [0, 1], sim.SimulationConfig{}) or { panic(err) }
+	assert approx_eq(qis.fidelity(dm_ref, dm_bob) or { panic(err) }, 1.0, 1e-11)
+
+	// 2. QPE estimates exact binary fraction 3/8 -> |011> = index 3 on counting qubits
+	qpe := qpe_circuit(3, 3.0 / 8.0) or { panic(err) }
+	mut sv_qpe := sim.new_statevector(qpe.num_qubits, sim.SimulationConfig{
+		use_seed: true
+		seed:     5
+	}) or { panic(err) }
+	bits_qpe := sv_qpe.apply_circuit(qpe) or { panic(err) }
+	assert bits_qpe == [1, 1, 0] // little-endian: q0=1, q1=1, q2=0 -> 3
+
+	// 3. Bernstein-Vazirani recovers secret "10110" in 1 query
+	bv := bernstein_vazirani_circuit('10110') or { panic(err) }
+	mut sv_bv := sim.new_statevector(bv.num_qubits, sim.SimulationConfig{
+		use_seed: true
+		seed:     5
+	}) or { panic(err) }
+	bits_bv := sv_bv.apply_circuit(bv) or { panic(err) }
+	assert bits_bv == [0, 1, 1, 0, 1] // little-endian q0..q4 -> 10110 MSB..LSB
+
+	// 4. QAOA MaxCut on a 4-node cycle (optimal cut = 4.0) beats random cut (2.0)
+	edges := [[0, 1]!, [1, 2]!, [2, 3]!, [3, 0]!]
+	qaoa := qaoa_maxcut_circuit(4, edges, [0.65, 1.1], [0.42, 0.25]) or { panic(err) }
+	sv_qaoa := sim.simulate_statevector(qaoa, sim.SimulationConfig{}) or { panic(err) }
+	exp_cut := qaoa_maxcut_expectation(sv_qaoa, edges) or { panic(err) }
+	assert exp_cut > 3.2
+
+	// 5. Shor order-finding N=15, a=7 (order r=4): measurement probabilities concentrate on {0, 2, 4, 6}
+	shor := shor_order_finding_15(7) or { panic(err) }
+	mut counting_only := core.new_circuit(shor.num_qubits, 0) or { panic(err) }
+	for op in shor.ops {
+		if op.kind == .gate {
+			counting_only.add_gate(op.gate) or { panic(err) }
+		}
+	}
+	sv_shor := sim.simulate_statevector(counting_only, sim.SimulationConfig{}) or { panic(err) }
+	probs_shor := sv_shor.probabilities()
+	mut p_even := 0.0
+	for basis, p in probs_shor {
+		c_val := basis & 0b111
+		if c_val in [0, 2, 4, 6] {
+			p_even += p
+		}
+	}
+	assert approx_eq(p_even, 1.0, 1e-11)
+
+	// 6. VQE H2 optimization converges to exact ground state energy within 1e-5 Ha
+	vqe_res := vqe_optimize_h2(0.735, 120) or { panic(err) }
+	assert math.abs(vqe_res.energy - vqe_res.exact_energy) < 1e-5
 }

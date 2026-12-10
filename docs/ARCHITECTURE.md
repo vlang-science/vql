@@ -10,7 +10,7 @@ and verification strategy of `vlang-science/vql` (`ADR-001`, `ADR-003`, `ADR-005
 `vql` sits at the peer numerical/scientific layer alongside `vsl` with `dependencies: []`:
 
 ```text
-               V Stdlib (math, math.complex, rand, crypto.rand, os)
+               V Stdlib (math, math.complex, rand, crypto.rand, os, time)
                                       |
                                       v
                           vlang-science/vql (dependencies: [])
@@ -21,6 +21,8 @@ and verification strategy of `vlang-science/vql` (`ADR-001`, `ADR-003`, `ADR-005
 
 - `vql` never imports `vsl`, `vtl`, or `vpqc`.
 - `vpqc`, `vsl`, and `vtl` never import `vql`.
+- Prior community efforts such as `rroblf01/vqubit` (MIT) and `rroblf01/vcraft` (MIT) are
+  independent Python/C-extension packages and are not dependencies of `vql`.
 
 ---
 
@@ -32,21 +34,22 @@ and verification strategy of `vlang-science/vql` (`ADR-001`, `ADR-003`, `ADR-005
   state of qubit `q` in bit `(idx >> q) & 1`.
 - Given target qubits `[q_0, q_1, ..., q_{k-1}]`, the local `2^k x 2^k` unitary operator `U`
   indexes basis tuple `(b_0, b_1, ..., b_{k-1})` as `local_idx = sum_{j=0}^{k-1} b_j * (1 << j)`.
-- Partial trace `partial_trace(dm, trace_out_qubits)` preserves little-endian ordering among the
-  surviving qubits in ascending qubit-index order.
+- Partial trace `partial_trace(dm, trace_out_qubits)` and `schmidt_coefficients` preserve
+  little-endian ordering among the surviving qubits in ascending qubit-index order.
 
 ---
 
 ## 3. Memory Estimation & OOM Admission Controls (`sim/memory.v`)
 
-Every exponential or quadratic simulator buffer passes through `i64`-checked estimation prior to
-allocation:
+Every exponential, quadratic, or tensor-network simulator buffer passes through `i64`-checked
+estimation and 32-bit slice-element bounds prior to allocation:
 
-| Simulator | Element Size | Exact Byte Formula | Hard Index Guard |
+| Simulator | Element Size | Exact Byte Formula | Slice / Index Guard |
 |---|---|---|---|
-| `StateVector` | 16 B (`Complex{re, im}`) | `16 * (1 << n)` | Reject `n < 0 \|\| n > 60` |
-| `DensityMatrix` | 16 B (`Complex{re, im}`) | `16 * (1 << (2 * n))` | Reject `n < 0 \|\| n > 30` |
-| `StabilizerTableau` | 1 B (`u8` entry) | `(2*n + 1) * (2*n + 1)` | Reject `n < 0 \|\| n > 32768` |
+| `StateVector` | 16 B (`Complex`) | `16 * (1 << n)` | Estimate `n <= 60`; allocate `n <= 30` |
+| `DensityMatrix` | 16 B (`Complex`) | `16 * (1 << (2 * n))` | Estimate `n <= 30`; allocate `n <= 15` |
+| `StabilizerTableau` | 1 B (`u8`) | `(2*n + 1) * (2*n + 1)` | `(2*n+1)*n <= 2^31 - 1` |
+| `MatrixProductState` | 16 B (`Complex`) | `(32*n + 128) * chi^2` | `n <= 100000`, `chi <= 4096`, `4*chi^2 <= 2^31-1` |
 
 `SimulationConfig` defaults to `max_memory_bytes = 512 * 1024 * 1024` (512 MiB) and
 `respect_host_mem = true`. When `respect_host_mem` is enabled on Linux,
@@ -58,14 +61,13 @@ budget to `min(max_memory_bytes, mem_available)`. Exceeding the effective budget
 
 ## 4. Package Responsibilities
 
-- `vql.core`: Immutable/builder circuit IR (`Gate`, `Instruction`, `Circuit`), exact gate matrices,
-  QASM 2.0/3.0 serialization and basic parser.
-- `vql.sim`: `StateVector` (exact $O(2^n)$ gate application + seeded/`crypto.rand` measurement
-  sampling), `DensityMatrix` (Kraus channels + trace/positivity invariants), and `StabilizerTableau`
-  (Aaronson-Gottesman $O(n^2)$ Clifford simulation with deterministic & random `Z` measurements).
-- `vql.qis`: Density-matrix and state-vector metrics (Uhlmann-Jozsa / pure-state fidelity, trace
-  distance, purity, von Neumann entropy via Hermitian Jacobi eigendecomposition, partial trace,
-  Pauli expectation values).
-- `vql.algo`: Parameterized and textbook circuit generators returning `core.Circuit`.
-- `vql.qec`: Symplectic `PauliString` algebra, canonical stabilizer codes (`bit_flip_3`,
-  `phase_flip_3`, `steane_7_1_3`, `surface_distance_3`), syndrome extraction, and syndrome decoders.
+- `vql.core`: Circuit IR (`Gate`, `Instruction`, `Circuit`), exact gate matrices, OpenQASM 2.0/3.0
+  serialization/parser, Euler ZYZ (`decompose.v`), and 2-qubit $SU(4)$ Cartan KAK synthesis.
+- `vql.sim`: `StateVector`, `DensityMatrix` (Kraus channels), `StabilizerTableau`,
+  bond-bounded `MatrixProductState` (Pure-V complex Jacobi SVD), and `simulate_trajectories`.
+- `vql.qis`: Uhlmann-Jozsa / pure-state fidelity, trace distance, purity, von Neumann entropy,
+  partial trace, Pauli expectations, tomography, Schmidt coefficients, concurrence, negativity.
+- `vql.algo`: Bell, GHZ, QFT/IQFT, Deutsch-Jozsa, Grover, Teleportation, QPE, Bernstein-Vazirani,
+  QAOA MaxCut, Shor order-finding (`N = 15`), and VQE ($H_2$) ground-state optimizer.
+- `vql.qec`: Symplectic `PauliString`, `bit_flip_3`, `phase_flip_3`, `steane_7_1_3`,
+  `surface_distance_3`, `shor_9_1_3`, odd-distance repetition codes, CSS builder, and decoders.
