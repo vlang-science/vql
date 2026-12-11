@@ -70,4 +70,7 @@ budget to `min(max_memory_bytes, mem_available)`. Exceeding the effective budget
 - `vql.algo`: Bell, GHZ, QFT/IQFT, Deutsch-Jozsa, Grover, Teleportation, QPE, Bernstein-Vazirani,
   QAOA MaxCut, Shor order-finding (`N = 15`), and VQE ($H_2$) ground-state optimizer.
 - `vql.qec`: Symplectic `PauliString`, `bit_flip_3`, `phase_flip_3`, `steane_7_1_3`,
-  `surface_distance_3`, `shor_9_1_3`, odd-distance repetition codes, CSS builder, and decoders.
+  `surface_distance_3`, `shor_9_1_3`, odd-distance repetition codes, CSS builder, decoders,
+  and circuit-level noise channels.
+- `vql.adapters.vsl`: Optional `vsl.la`/`vsl.stats` bridge gated behind `-d vql_vsl`
+  (`_d_vql_vsl.v` / `_notd_vql_vsl.v`) so default builds keep `dependencies: []`.

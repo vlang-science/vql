@@ -47,7 +47,7 @@ if [[ ${stats_mode} -eq 1 ]]; then
 fi
 
 if [[ ${examples_only} -eq 0 ]]; then
-    packages=(core sim qis algo qec)
+    packages=(core sim qis algo qec adapters/vsl)
     cd "${VMODULES_PARENT}"
     for pkg in "${packages[@]}"; do
         echo "==> Testing ./${VQL_DIRNAME}/${pkg}"
