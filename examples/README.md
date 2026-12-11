@@ -21,3 +21,6 @@ VJOBS=1 v -no-parallel -cc gcc run ./vql/examples/bell_and_teleportation/main.v
 | `mps_50q_entanglement/` | 50-qubit GHZ Matrix Product State simulation, Pauli expectation, and sampling |
 | `qec_steane_surface_recovery/` | Steane `[[7,1,3]]` and rotated `[[9,1,3]]` surface code decoding + logical error rate |
 | `noise_trajectories_vs_density/` | Monte Carlo quantum trajectories converging to Kraus density-matrix probabilities |
+| `adjoint_vqe_gradients/` | DAG circuit transpiler, `PauliHamiltonian`, and $O(1)$-memory reverse-mode Adjoint Differentiation |
+| `qec_pauli_frame_union_find/` | 64-shot bit-packed Pauli-frame sampler, DEM, and $O(n \alpha(n))$ Union-Find decoding (`d=3,5,7`) |
+| `lindblad_t1_t2_decoherence/` | Continuous-time Lindblad RK4 master equation solver for T1 relaxation & T2 dephasing |

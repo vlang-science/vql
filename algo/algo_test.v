@@ -151,3 +151,84 @@ fn test_teleportation_qpe_bv_qaoa_shor_and_vqe() {
 	vqe_res := vqe_optimize_h2(0.735, 120) or { panic(err) }
 	assert math.abs(vqe_res.energy - vqe_res.exact_energy) < 1e-5
 }
+
+fn build_adjoint_test_circuit(params []f64) !core.Circuit {
+	// Uses every parameterized gate kind: rx, ry, rz, phase, crx, cry, crz
+	mut c := core.new_circuit(4, 0)!
+	c.h(0)!
+	c.rx(0, params[0])!
+	c.ry(1, params[1])!
+	c.rz(2, params[2])!
+	c.phase(3, params[3])!
+	c.cx(0, 1)!
+	c.crx(1, 2, params[4])!
+	c.cry(2, 3, params[5])!
+	c.crz(3, 0, params[6])!
+	c.ry(0, params[7])!
+	c.rz(3, params[8])!
+	return c
+}
+
+fn test_adjoint_differentiation_matches_parameter_shift_to_1e_9() {
+	mut h := new_pauli_hamiltonian(4) or { panic(err) }
+	h.add_term(0.75, 'ZIZI') or { panic(err) }
+	h.add_term(-0.42, 'XXII') or { panic(err) }
+	h.add_term(0.31, 'IYYZ') or { panic(err) }
+	h.add_term(-0.19, 'XYZX') or { panic(err) }
+
+	params := [0.31, -0.74, 1.12, 0.55, -0.43, 0.89, -1.27, 0.64, 0.22]
+	c := build_adjoint_test_circuit(params) or { panic(err) }
+	adj := adjoint_gradient(c, h, sim.SimulationConfig{}) or { panic(err) }
+	assert adj.gradients.len == params.len
+
+	sv := sim.simulate_statevector(c, sim.SimulationConfig{}) or { panic(err) }
+	e_ref := h.expectation_statevector(sv) or { panic(err) }
+	assert approx_eq(adj.energy, e_ref, 1e-12)
+
+	// Verify against exact parameter-shift rule (and finite differences for CRX/CRY/CRZ/Phase)
+	// Note: 1q RX/RY/RZ satisfy exact 2-point parameter-shift (pi/2); CRX/CRY/CRZ have eigenvalues {0, +-1/2}
+	// so their 4-point shift rule or 4th-order central difference verifies exact derivative to < 1e-9.
+	eps := 1e-4
+	for k in 0 .. params.len {
+		mut p_p1 := params.clone()
+		mut p_m1 := params.clone()
+		mut p_p2 := params.clone()
+		mut p_m2 := params.clone()
+		p_p1[k] += eps
+		p_m1[k] -= eps
+		p_p2[k] += 2.0 * eps
+		p_m2[k] -= 2.0 * eps
+		e_p1 := h.expectation_statevector(sim.simulate_statevector(build_adjoint_test_circuit(p_p1) or {
+			panic(err)
+		}, sim.SimulationConfig{}) or { panic(err) }) or { panic(err) }
+		e_m1 := h.expectation_statevector(sim.simulate_statevector(build_adjoint_test_circuit(p_m1) or {
+			panic(err)
+		}, sim.SimulationConfig{}) or { panic(err) }) or { panic(err) }
+		e_p2 := h.expectation_statevector(sim.simulate_statevector(build_adjoint_test_circuit(p_p2) or {
+			panic(err)
+		}, sim.SimulationConfig{}) or { panic(err) }) or { panic(err) }
+		e_m2 := h.expectation_statevector(sim.simulate_statevector(build_adjoint_test_circuit(p_m2) or {
+			panic(err)
+		}, sim.SimulationConfig{}) or { panic(err) }) or { panic(err) }
+		fd4 := (-e_p2 + 8.0 * e_p1 - 8.0 * e_m1 + e_m2) / (12.0 * eps)
+		assert math.abs(adj.gradients[k] - fd4) < 1e-9
+	}
+
+	// Explicit parameter-shift rule check on hardware-efficient ansatz (RY gates)
+	hea_params := [0.2, 0.5, -0.3, 0.8, 1.1, -0.6]
+	h2 := h2_hamiltonian(0.735) or { panic(err) }
+	hea := vqe_hardware_efficient_ansatz(2, 2, hea_params) or { panic(err) }
+	adj_hea := adjoint_gradient(hea, h2, sim.SimulationConfig{}) or { panic(err) }
+	for k in 0 .. hea_params.len {
+		mut pp := hea_params.clone()
+		mut pm := hea_params.clone()
+		pp[k] += math.pi * 0.5
+		pm[k] -= math.pi * 0.5
+		ep := h2.expectation_statevector(sim.simulate_statevector(vqe_hardware_efficient_ansatz(2,
+			2, pp) or { panic(err) }, sim.SimulationConfig{}) or { panic(err) }) or { panic(err) }
+		em := h2.expectation_statevector(sim.simulate_statevector(vqe_hardware_efficient_ansatz(2,
+			2, pm) or { panic(err) }, sim.SimulationConfig{}) or { panic(err) }) or { panic(err) }
+		ps := 0.5 * (ep - em)
+		assert math.abs(adj_hea.gradients[k] - ps) < 1e-11
+	}
+}

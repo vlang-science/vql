@@ -266,3 +266,70 @@ fn test_euler_zyz_and_kak_decomposition() {
 		assert_same_unitary_up_to_phase(u, u_rec, 4, 1e-10)
 	}
 }
+
+fn test_transpile_optimize_cancellation_rotation_merge_and_zyz_fusion() {
+	// 1. Nested inverse cancellation across disjoint qubits
+	mut c_inv := new_circuit(2, 0) or { panic(err) }
+	c_inv.cx(0, 1) or { panic(err) }
+	c_inv.h(0) or { panic(err) }
+	c_inv.x(1) or { panic(err) }
+	c_inv.h(0) or { panic(err) }
+	c_inv.x(1) or { panic(err) }
+	c_inv.cx(0, 1) or { panic(err) }
+	c_inv.cz(0, 1) or { panic(err) }
+	c_inv.cz(1, 0) or { panic(err) }
+	c_inv.swap(0, 1) or { panic(err) }
+	c_inv.swap(1, 0) or { panic(err) }
+	opt_inv := transpile_optimize(c_inv) or { panic(err) }
+	assert opt_inv.gate_count() == 0
+
+	// 2. Rotation merging modulo 2*pi (and 4*pi for controlled rotations)
+	mut c_rot := new_circuit(2, 0) or { panic(err) }
+	c_rot.rx(0, 1.2) or { panic(err) }
+	c_rot.rx(0, -1.2) or { panic(err) } // cancels to 0
+	c_rot.rz(0, 0.8) or { panic(err) }
+	c_rot.rz(0, 2.0 * math.pi - 0.8) or { panic(err) } // sums to 2*pi -> 0
+	c_rot.phase(1, 0.5) or { panic(err) }
+	c_rot.phase(1, 0.75) or { panic(err) } // merges to Phase(1.25)
+	c_rot.crz(0, 1, math.pi) or { panic(err) }
+	c_rot.crz(0, 1, math.pi) or { panic(err) } // CRZ(2*pi) = Z_0, must NOT vanish!
+	opt_rot := transpile_optimize(c_rot) or { panic(err) }
+	assert opt_rot.gate_count() == 2
+	u_rot_orig := circuit_2q_matrix(c_rot) or { panic(err) }
+	u_rot_opt := circuit_2q_matrix(opt_rot) or { panic(err) }
+	assert_same_unitary_up_to_phase(u_rot_orig, u_rot_opt, 4, 1e-10)
+
+	// 3. 1-qubit Euler ZYZ chain fusion + exposed outer CX cancellation
+	mut c_zyz := new_circuit(2, 0) or { panic(err) }
+	c_zyz.cx(0, 1) or { panic(err) }
+	c_zyz.h(0) or { panic(err) }
+	c_zyz.z(0) or { panic(err) }
+	c_zyz.h(0) or { panic(err) }
+	c_zyz.x(0) or { panic(err) } // H*Z*H*X = X*X = I
+	c_zyz.cx(0, 1) or { panic(err) }
+	// Non-trivial chain that reduces gate count via Euler ZYZ
+	c_zyz.h(0) or { panic(err) }
+	c_zyz.s(0) or { panic(err) }
+	c_zyz.rx(0, 0.7) or { panic(err) }
+	c_zyz.ry(0, -0.4) or { panic(err) }
+	c_zyz.t(0) or { panic(err) }
+	c_zyz.cx(0, 1) or { panic(err) }
+	c_zyz.ry(1, 0.9) or { panic(err) }
+	c_zyz.rz(1, 1.1) or { panic(err) }
+	c_zyz.rx(1, -0.3) or { panic(err) }
+	c_zyz.h(1) or { panic(err) }
+	opt_zyz := transpile_optimize(c_zyz) or { panic(err) }
+	assert opt_zyz.gate_count() < c_zyz.gate_count()
+	assert opt_zyz.gate_count() <= 7
+	u_zyz_orig := circuit_2q_matrix(c_zyz) or { panic(err) }
+	u_zyz_opt := circuit_2q_matrix(opt_zyz) or { panic(err) }
+	assert_same_unitary_up_to_phase(u_zyz_orig, u_zyz_opt, 4, 1e-10)
+
+	// 4. Barrier prevents cancellation across it
+	mut c_bar := new_circuit(1, 0) or { panic(err) }
+	c_bar.h(0) or { panic(err) }
+	c_bar.barrier([0]) or { panic(err) }
+	c_bar.h(0) or { panic(err) }
+	opt_bar := transpile_optimize(c_bar) or { panic(err) }
+	assert opt_bar.gate_count() == 2
+}

@@ -1,6 +1,7 @@
 module sim
 
 import math
+import math.complex
 import vql.core
 
 fn approx_eq(a f64, b f64, tol f64) bool {
@@ -326,4 +327,188 @@ fn test_trajectories_converge_to_density_matrix() {
 	if _ := sv_dup.sample_kraus_branch(ch2, [0, 0]) {
 		assert false
 	}
+}
+
+fn test_statevector_specialized_kernels_and_1q_fusion_equivalence() {
+	mut c := core.new_circuit(4, 0) or { panic(err) }
+	// Exercise every 1q, 2q, 3q kernel and multi-gate 1q fusion across qubits
+	c.h(0) or { panic(err) }
+	c.ry(0, 0.73) or { panic(err) }
+	c.rz(0, -1.15) or { panic(err) }
+	c.s(0) or { panic(err) }
+	c.t(1) or { panic(err) }
+	c.rx(1, 0.91) or { panic(err) }
+	c.phase(1, 0.44) or { panic(err) }
+	c.sdg(1) or { panic(err) }
+	c.y(2) or { panic(err) }
+	c.tdg(2) or { panic(err) }
+	c.z(3) or { panic(err) }
+	c.cx(0, 3) or { panic(err) }
+	c.cy(3, 1) or { panic(err) }
+	c.cz(1, 2) or { panic(err) }
+	c.swap(0, 2) or { panic(err) }
+	c.crx(2, 0, 0.61) or { panic(err) }
+	c.cry(1, 3, -0.82) or { panic(err) }
+	c.crz(3, 0, 1.37) or { panic(err) }
+	c.ccx(0, 2, 1) or { panic(err) }
+	c.x(3) or { panic(err) }
+	c.ry(3, 0.35) or { panic(err) }
+	c.rz(3, 0.85) or { panic(err) }
+
+	// Fused circuit execution
+	sv_fused := simulate_statevector(c, SimulationConfig{}) or { panic(err) }
+
+	// Reference using explicit matrix multiplication against g.matrix()
+	mut ref_amps := []complex.Complex{len: 16, init: complex.complex(0.0, 0.0)}
+	ref_amps[0] = complex.complex(1.0, 0.0)
+	for op in c.ops {
+		u := op.gate.matrix() or { panic(err) }
+		k := op.gate.targets.len
+		ldim := 1 << k
+		mut next := []complex.Complex{len: 16, init: complex.complex(0.0, 0.0)}
+		for idx in 0 .. 16 {
+			mut row_l := 0
+			for j, q in op.gate.targets {
+				if ((idx >> q) & 1) != 0 {
+					row_l |= 1 << j
+				}
+			}
+			for col_l in 0 .. ldim {
+				mut src := idx
+				for j, q in op.gate.targets {
+					src = core.set_qubit_bit(src, q, (col_l >> j) & 1)
+				}
+				next[idx] = next[idx] + u[row_l * ldim + col_l] * ref_amps[src]
+			}
+		}
+		ref_amps = next.clone()
+	}
+
+	for i in 0 .. 16 {
+		assert approx_eq(sv_fused.amplitudes[i].re, ref_amps[i].re, 1e-12)
+		assert approx_eq(sv_fused.amplitudes[i].im, ref_amps[i].im, 1e-12)
+	}
+}
+
+fn test_stabilizer_multiword_clifford_equivalence() {
+	// Test multi-word (> 64, > 128 qubits) stabilizer tableau + GHZ correlation
+	n := 200
+	mut ghz := core.new_circuit(n, n) or { panic(err) }
+	ghz.h(0) or { panic(err) }
+	for q in 0 .. n - 1 {
+		ghz.cx(q, q + 1) or { panic(err) }
+	}
+	ghz.cz(0, n - 1) or { panic(err) }
+	ghz.cz(0, n - 1) or { panic(err) }
+	ghz.swap(10, 150) or { panic(err) }
+	ghz.swap(10, 150) or { panic(err) }
+	ghz.measure_all() or { panic(err) }
+	tab, bits := simulate_stabilizer(ghz, SimulationConfig{
+		use_seed: true
+		seed:     31415
+	}) or { panic(err) }
+	for b in bits {
+		assert b == bits[0]
+	}
+	assert tab.stabilizer_generators().len == n
+}
+
+fn test_pauli_frame_64_shot_batch_and_detectors() {
+	// 3-qubit repetition code syndrome extraction circuit with deterministic X error on data qubit 1
+	mut nc := new_noisy_clifford_circuit(5) or { panic(err) }
+	// Data qubits: 0, 1, 2; Ancilla qubits: 3 (Z0 Z1), 4 (Z1 Z2)
+	nc.x_error(1, 1.0) or { panic(err) } // guaranteed X_1 -> flips both ancillas 3 and 4
+	nc.cx(0, 3) or { panic(err) }
+	nc.cx(1, 3) or { panic(err) }
+	nc.cx(1, 4) or { panic(err) }
+	nc.cx(2, 4) or { panic(err) }
+	m0 := nc.measure(3, 0.0) or { panic(err) }
+	m1 := nc.measure(4, 0.0) or { panic(err) }
+	m_data := nc.measure(1, 0.0) or { panic(err) }
+	d0 := nc.detector([m0]) or { panic(err) }
+	d1 := nc.detector([m1]) or { panic(err) }
+	nc.observable(0, [m_data]) or { panic(err) }
+
+	res := nc.sample_detectors(130, SimulationConfig{
+		use_seed: true
+		seed:     42
+	}) or { panic(err) }
+	assert res.words == 3
+	for s in 0 .. 130 {
+		assert (res.detector(s, d0) or { panic(err) }) == 1
+		assert (res.detector(s, d1) or { panic(err) }) == 1
+		assert (res.observable(s, 0) or { panic(err) }) == 1
+	}
+
+	// Statistical test for depolarize1(p=0.15) and depolarize2(p=0.12) across 10,000 shots
+	mut stat_c := new_noisy_clifford_circuit(3) or { panic(err) }
+	stat_c.depolarize1(0, 0.15) or { panic(err) }
+	stat_c.depolarize2(1, 2, 0.12) or { panic(err) }
+	// Z-meas catches X and Y -> expected rate (2/3)*0.15 = 0.10 on q0
+	ms0 := stat_c.measure(0, 0.0) or { panic(err) }
+	// Z-meas on q1 catches X1 or Y1 -> 8/15 of depolarize2 = 0.12 * 8/15 = 0.064
+	ms1 := stat_c.measure(1, 0.0) or { panic(err) }
+	stat_res := stat_c.sample_detectors(10000, SimulationConfig{
+		use_seed: true
+		seed:     777
+	}) or { panic(err) }
+	mut c0 := 0
+	mut c1 := 0
+	for s in 0 .. 10000 {
+		if (stat_res.measurement(s, ms0) or { panic(err) }) == 1 {
+			c0++
+		}
+		if (stat_res.measurement(s, ms1) or { panic(err) }) == 1 {
+			c1++
+		}
+	}
+	assert math.abs(f64(c0) / 10000.0 - 0.10) < 0.015
+	assert math.abs(f64(c1) / 10000.0 - 0.064) < 0.015
+}
+
+fn test_lindblad_rk4_t1_t2_and_invariants() {
+	// 1. Analytical T1 amplitude damping: |1><1| decays as exp(-gamma * t)
+	gamma1 := 0.5
+	total_t := 1.2
+	mut dm1 := new_density_matrix(1, SimulationConfig{}) or { panic(err) }
+	dm1.apply_gate(core.gate_x(0) or { panic(err) }) or { panic(err) }
+	h_zero := []complex.Complex{len: 4, init: complex.complex(0.0, 0.0)}
+	jump_t1 := lindblad_damping_op(1, 0, gamma1) or { panic(err) }
+	evolved_t1 := lindblad_evolve(dm1, h_zero, [jump_t1], total_t, 200, SimulationConfig{}) or {
+		panic(err)
+	}
+	assert evolved_t1.is_valid_state(1e-11)
+	expected_p1 := math.exp(-gamma1 * total_t)
+	probs_t1 := evolved_t1.probabilities()
+	assert approx_eq(probs_t1[1], expected_p1, 1e-10)
+	assert approx_eq(probs_t1[0], 1.0 - expected_p1, 1e-10)
+
+	// 2. Analytical T2 pure dephasing: |+><+| off-diagonal decays as 0.5 * exp(-gamma_phi * t)
+	gamma_phi := 0.7
+	mut dm_plus := new_density_matrix(1, SimulationConfig{}) or { panic(err) }
+	dm_plus.apply_gate(core.gate_h(0) or { panic(err) }) or { panic(err) }
+	jump_t2 := lindblad_dephasing_op(1, 0, gamma_phi) or { panic(err) }
+	evolved_t2 := lindblad_evolve(dm_plus, h_zero, [jump_t2], total_t, 200, SimulationConfig{}) or {
+		panic(err)
+	}
+	assert evolved_t2.is_valid_state(1e-11)
+	assert approx_eq(evolved_t2.get(0, 1).re, 0.5 * math.exp(-gamma_phi * total_t), 1e-10)
+
+	// 3. 2-qubit coherent Rabi + T1/T2 preserves trace=1 and Hermiticity
+	mut c2 := core.new_circuit(2, 0) or { panic(err) }
+	c2.h(0) or { panic(err) }
+	c2.cx(0, 1) or { panic(err) }
+	dm2 := simulate_density_matrix(c2, SimulationConfig{}) or { panic(err) }
+	c0 := complex.complex(0.0, 0.0)
+	h2 := build_single_qubit_operator(2, 0, [
+		complex.complex(0.5, 0.0),
+		complex.complex(0.2, 0.0),
+		complex.complex(0.2, 0.0),
+		complex.complex(-0.5, 0.0),
+	]) or { panic(err) }
+	_ = c0
+	j0 := lindblad_damping_op(2, 0, 0.3) or { panic(err) }
+	j1 := lindblad_dephasing_op(2, 1, 0.4) or { panic(err) }
+	ev2 := lindblad_evolve(dm2, h2, [j0, j1], 0.8, 80, SimulationConfig{}) or { panic(err) }
+	assert ev2.is_valid_state(1e-11)
 }
