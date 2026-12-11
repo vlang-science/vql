@@ -3,6 +3,7 @@
     "**/.git/**",
     "**/bin/**",
     "**/examples/**",
+    "**/benchmarks/c_ref.c",
     "**/megalinter-reports/**",
     "**/.github/workflows/todo.yml",
     "**/*megalinter_file_names_cspell.txt"
