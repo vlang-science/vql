@@ -34,7 +34,7 @@ reference quantum algorithms, and Quantum Error Correction (QEC) codes and decod
 
 ## Key Design Contracts
 
-- **Zero External Dependencies:** `v.mod` (`v0.2.0`) declares `dependencies: []`. Runs anywhere
+- **Zero External Dependencies:** `v.mod` (`v0.3.0`) declares `dependencies: []`. Runs anywhere
   V `0.5.3+` compiles, with zero mandatory Python, C++, or GPU runtime.
 - **Canonical Little-Endian Ordering:** Qubit `q_0` is the least-significant bit (bitmask `1 << q`),
   matching Qiskit and Stim conventions across all packages.
@@ -47,21 +47,42 @@ reference quantum algorithms, and Quantum Error Correction (QEC) codes and decod
 
 - `vql.core` — Qubit registers, standard & parameterized gates, `Circuit` builder, OpenQASM
   2.0/3.0 export/import, Euler ZYZ (`euler_zyz_from_unitary`) & 2-qubit $SU(4)$ Cartan KAK
-  decomposition (`kak_decompose_su4`, `kak_to_circuit`).
-- `vql.sim` — Memory admission controls, `StateVector`, `DensityMatrix` (Kraus depolarizing,
-  bit-flip, phase-flip, amplitude-damping channels), Aaronson-Gottesman $O(n^2)$
-  `StabilizerTableau` (`100+` qubits), bounded `MatrixProductState` (`50+` qubits via Pure-V
-  complex Jacobi SVD), and stochastic `simulate_trajectories` Monte Carlo wavefunction simulator.
+  decomposition (`kak_decompose_su4`, `kak_to_circuit`), and DAG-aware `transpile_optimize`.
+- `vql.sim` — Memory admission controls, zero-alloc fused `StateVector`, `DensityMatrix` (Kraus
+  channels), continuous-time **Lindblad master equation RK4** (`lindblad_evolve`), bit-packed
+  `u64` Aaronson-Gottesman `StabilizerTableau` (`500+` qubits), Stim-style **64-shot Pauli-frame**
+  batch sampler (`NoisyCliffordCircuit`), bounded `MatrixProductState` (`50+` qubits via Pure-V
+  complex Jacobi SVD), and stochastic `simulate_trajectories`.
 - `vql.qis` — `fidelity`, `trace_distance`, `purity`, `von_neumann_entropy`, `partial_trace`,
   Pauli expectation values, Pauli state tomography (`reconstruct_density_matrix_from_pauli`),
   `schmidt_coefficients`, `entanglement_entropy`, `concurrence`, and `negativity`.
 - `vql.algo` — `bell_pair`, `ghz_state`, `qft`, `iqft`, `deutsch_jozsa`, `grover_search`,
   `vqe_hardware_efficient_ansatz`, `teleportation_circuit`, `qpe_circuit`,
-  `bernstein_vazirani_circuit`, `qaoa_maxcut_circuit`, `shor_order_finding_15`, and
-  `vqe_optimize_h2`.
+  `bernstein_vazirani_circuit`, `qaoa_maxcut_circuit`, `shor_order_finding_15`,
+  `vqe_optimize_h2`, `PauliHamiltonian`, and $O(1)$-memory reverse-mode **`adjoint_gradient`**.
 - `vql.qec` — Symplectic `PauliString`, `bit_flip_3`, `phase_flip_3`, `steane_7_1_3`,
-  `surface_distance_3`, `shor_9_1_3`, `repetition_bit_flip_code`, `css_code_from_checks`,
-  syndrome decoders, and `logical_error_rate` Monte Carlo estimation.
+  `surface_distance_3`, `rotated_surface_code(d)`, `shor_9_1_3`, `repetition_bit_flip_code`,
+  `css_code_from_checks`, Stim-compatible **`DetectorErrorModel` (DEM)**, $O(n\,\alpha(n))$
+  **`UnionFindDecoder`**, and `logical_error_rate` Monte Carlo estimation.
+
+<div align="center">
+  <p>
+    <img
+        width="260"
+        src="assets/schrodingers-veasel.svg"
+        alt="Schrödinger's Veasel — V mascot peeking out of an open quantum superposition box"
+    >
+  </p>
+  <p>
+    <em>
+      <strong>Schrödinger's Veasel</strong> — simultaneously in <code>|0⟩</code> and
+      <code>|1⟩</code> until <code>vql.sim</code> measures the register.
+      Built on V's official mascot
+      (<a href="https://github.com/vlang/v-mascot/blob/add-mascot/veasel.svg">vlang/v-mascot</a>,
+      CC BY-NC 4.0).
+    </em>
+  </p>
+</div>
 
 ## Quick Example
 
@@ -81,8 +102,15 @@ fn main() {
 
 - **Portal & API Docs:** [`vlang-science.github.io/vql/`](https://vlang-science.github.io/vql/)
 - **Roadmap Board:** [GitHub Project #4 (VQL Quantum Computing & QEC)](https://github.com/orgs/vlang-science/projects/4)
-- **9 Runnable Examples:** see [`examples/README.md`](examples/README.md).
-- **Reproducible Benchmarks:** see [`benchmarks/README.md`](benchmarks/README.md).
+- **12 Runnable Examples:** see [`examples/README.md`](examples/README.md).
+- **Reproducible Benchmarks (`v0.3.0`, single-core Ryzen 9 5900X, `-prod -O3 -march=native`):**
+  - **StateVector (4L `RY+RZ+CX`):** `n=14` in **`0.548 ms`** (**20.86x faster than NumPy 2.5.5**,
+    **32.2x faster than v0.2.0**, `1.38x` of C11); `n=16` in **`2.393 ms`** (**20.50x vs NumPy**).
+  - **StabilizerTableau GHZ (`n=200`):** **`0.348 ms`** (**55.8x faster than v0.2.0**).
+  - **Pauli-Frame Surface QEC (`10,000` shots):** `d=7` (`97` qubits) at **`3.63B` shot-gates/s**.
+  - **Adjoint Diff vs Parameter-Shift (`n=12`, 60 params):** **`0.566 ms`** vs `25.596 ms`
+    (**45.21x**).
+  - Full methodology & raw results: [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 
 ```bash
 ./bin/test
