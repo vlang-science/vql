@@ -84,3 +84,25 @@ fn test_min_weight_perfect_matching_trivial() {
 	mate := min_weight_perfect_matching(2, [[0.0, 3.5]!, [3.5, 0.0]!])!
 	assert mate == [1, 0]
 }
+
+fn test_min_weight_perfect_matching_extreme_scales_and_symmetry() {
+	// Small-scale weights (below 1e-12) must not collapse to an unweighted matching.
+	for scale in [1e-15, 1e8] {
+		cost := [
+			[0.0, 1.0 * scale, 10.0 * scale, 10.0 * scale],
+			[1.0 * scale, 0.0, 10.0 * scale, 10.0 * scale],
+			[10.0 * scale, 10.0 * scale, 0.0, 2.0 * scale],
+			[10.0 * scale, 10.0 * scale, 2.0 * scale, 0.0],
+		]
+		mate := min_weight_perfect_matching(4, cost)!
+		assert mate == [1, 0, 3, 2], 'scale=${scale}: expected [1,0,3,2], got ${mate}'
+	}
+	// Asymmetric cost matrices must be rejected explicitly.
+	asym := [
+		[0.0, 1.0],
+		[2.0, 0.0],
+	]
+	if _ := min_weight_perfect_matching(2, asym) {
+		assert false, 'asymmetric cost matrix should fail'
+	}
+}

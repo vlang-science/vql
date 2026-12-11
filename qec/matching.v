@@ -49,6 +49,8 @@ mut:
 	allowed        [][]bool
 	blossoms       []Blossom
 	queue          []int
+	maxweight      f64
+	tol            f64
 }
 
 fn new_mwmatching(n int, w [][]f64, maxcardinality bool) MwMatching {
@@ -336,7 +338,7 @@ fn (mut s MwMatching) expand_blossom(b int, endstage bool) {
 	for ch in childs {
 		s.blossomparent[ch] = -1
 		if ch >= s.n {
-			if endstage && s.blossomdual[ch] == 0 {
+			if endstage && s.blossomdual[ch] <= s.tol {
 				s.expand_blossom(ch, endstage)
 			} else {
 				for leaf in s.leaves(ch) {
@@ -529,6 +531,7 @@ fn (mut s MwMatching) augment_matching(v_ int, w_ int) {
 // verify_optimum checks the primal-dual optimality conditions. Asserts are
 // compiled out in production builds.
 fn (s &MwMatching) verify_optimum() {
+	vtol := math.max(s.tol * 1e3, 1e-9 * math.max(1.0, s.maxweight))
 	mut vdualoffset := f64(0)
 	if s.maxcardinality {
 		mut min_d := s.dualvar[0]
@@ -545,10 +548,10 @@ fn (s &MwMatching) verify_optimum() {
 			min_d = s.dualvar[v]
 		}
 	}
-	assert min_d + vdualoffset >= -1e-9
+	assert min_d + vdualoffset >= -vtol
 	for b in s.n .. s.n + s.blossoms.len {
 		if s.active(b) {
-			assert s.blossomdual[b] >= -1e-9
+			assert s.blossomdual[b] >= -vtol
 		}
 	}
 	for i in 0 .. s.n {
@@ -583,21 +586,21 @@ fn (s &MwMatching) verify_optimum() {
 				}
 				sl += 2 * s.blossomdual[iblossoms[idx]]
 			}
-			assert sl >= -1e-9
+			assert sl >= -vtol
 			if s.mate[i] == j || s.mate[j] == i {
 				assert s.mate[i] == j && s.mate[j] == i
-				assert math.abs(sl) <= 1e-9
+				assert math.abs(sl) <= vtol
 			}
 		}
 	}
 	for v in 0 .. s.n {
-		assert s.mate[v] != -1 || s.dualvar[v] + vdualoffset == 0
+		assert s.mate[v] != -1 || math.abs(s.dualvar[v] + vdualoffset) <= vtol
 	}
 	for b in s.n .. s.n + s.blossoms.len {
 		if !s.active(b) {
 			continue
 		}
-		if s.blossomdual[b] > 0 {
+		if s.blossomdual[b] > s.tol {
 			assert s.blossoms[b - s.n].edges.len % 2 == 1
 			for idx in 1 .. s.blossoms[b - s.n].edges.len {
 				if idx % 2 == 1 {
@@ -619,6 +622,8 @@ fn (mut s MwMatching) run() {
 			}
 		}
 	}
+	s.maxweight = maxweight
+	s.tol = if maxweight > 0.0 { maxweight * 1e-12 } else { 0.0 }
 	for v in 0 .. s.n {
 		s.dualvar[v] = maxweight
 	}
@@ -662,7 +667,7 @@ fn (mut s MwMatching) run() {
 					mut kslack := f64(0)
 					if !s.allowed[v][w] {
 						kslack = s.slack(v, w)
-						if kslack <= 1e-12 {
+						if kslack <= s.tol {
 							s.allowed[v][w] = true
 							s.allowed[w][v] = true
 						}
@@ -765,6 +770,8 @@ fn (mut s MwMatching) run() {
 					}
 				}
 				delta = math.max(0, min_d)
+			} else {
+				delta = math.max(0.0, delta)
 			}
 			for v in 0 .. s.n {
 				if s.label[s.inblossom[v]] == 1 {
@@ -803,7 +810,8 @@ fn (mut s MwMatching) run() {
 		}
 		// End of stage: expand S-blossoms with zero dual.
 		for b in s.n .. s.n + s.blossoms.len {
-			if s.active(b) && s.blossomparent[b] == -1 && s.label[b] == 1 && s.blossomdual[b] == 0 {
+			if s.active(b) && s.blossomparent[b] == -1 && s.label[b] == 1
+				&& s.blossomdual[b] <= s.tol {
 				s.expand_blossom(b, true)
 			}
 		}
@@ -812,9 +820,10 @@ fn (mut s MwMatching) run() {
 }
 
 // min_weight_perfect_matching returns a minimum-weight perfect matching of a
-// complete graph on `n` (even, positive) vertices with a symmetric `cost`
-// matrix. Entry `i` of the result is the vertex matched with `i`, or `-1` when
-// no perfect matching exists.
+// complete graph on `n` (even, non-negative) vertices with a symmetric,
+// non-negative `cost` matrix. Entry `i` of the result is the vertex matched
+// with `i`; an error is returned if the input is invalid or no perfect
+// matching exists.
 pub fn min_weight_perfect_matching(n int, cost [][]f64) ![]int {
 	if n < 0 || n % 2 != 0 {
 		return error('vql.qec: min_weight_perfect_matching requires a non-negative even vertex count, got ${n}')
@@ -836,6 +845,14 @@ pub fn min_weight_perfect_matching(n int, cost [][]f64) ![]int {
 			}
 			if i != j && cost[i][j] > maxcost {
 				maxcost = cost[i][j]
+			}
+		}
+	}
+	for i in 0 .. n {
+		for j in i + 1 .. n {
+			sym_tol := 1e-12 * math.max(1.0, math.max(cost[i][j], cost[j][i]))
+			if math.abs(cost[i][j] - cost[j][i]) > sym_tol {
+				return error('vql.qec: cost matrix must be symmetric (cost[${i}][${j}]=${cost[i][j]} != cost[${j}][${i}]=${cost[j][i]})')
 			}
 		}
 	}

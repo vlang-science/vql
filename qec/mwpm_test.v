@@ -109,3 +109,45 @@ fn test_mwpm_rejects_non_graph_like_dem() {
 		assert false, 'errors flipping 3 detectors should be rejected'
 	}
 }
+
+fn test_mwpm_boundaryless_cycle_preserves_weights() {
+	// Closed 4-cycle with no boundary edges (periodic/toric-like topology):
+	// edges 0 (D0-D1, p=0.01) & 2 (D2-D3, p=0.01) are much heavier than
+	// edges 1 (D1-D2, p=0.10) & 3 (D3-D0, p=0.10).
+	dem := parse_dem('error(0.01) D0 D1 L0\nerror(0.1) D1 D2\nerror(0.01) D2 D3\nerror(0.1) D3 D0')!
+	dec := new_mwpm_decoder(dem)!
+	corr := dec.decode_edges([u8(1), 1, 1, 1]!)!
+	assert corr == [1, 3], 'expected lighter matching [1, 3], got ${corr}'
+	// Odd number of defects on a boundaryless graph must fail cleanly.
+	if _ := dec.decode_edges([u8(1), 0, 0, 0]!) {
+		assert false, 'odd defects without boundary should fail'
+	}
+}
+
+fn test_mwpm_disconnected_component_and_input_validation() {
+	// Component A (D0-D1-D2-D3) has no boundary edges; component B (D4) has a boundary edge.
+	dem := parse_dem('error(0.01) D0 D1\nerror(0.1) D1 D2\nerror(0.01) D2 D3\nerror(0.1) D3 D0\nerror(0.05) D4 L0')!
+	dec := new_mwpm_decoder(dem)!
+	corr := dec.decode_edges([u8(1), 1, 1, 1, 1]!)!
+	assert corr == [1, 3, 4], 'expected [1, 3, 4], got ${corr}'
+	// Non-binary non-zero syndrome entries should normalize consistently.
+	corr_nonbin := dec.decode_edges([u8(2), 1, 3, 1, 1]!)!
+	assert corr_nonbin == [1, 3, 4]
+	// NaN / out-of-range probabilities must be rejected.
+	mut bad_dem := new_detector_error_model(2, 0)!
+	bad_dem.errors << DemError{
+		prob:      math.nan()
+		detectors: [0, 1]
+	}
+	if _ := new_mwpm_decoder(bad_dem) {
+		assert false, 'NaN DEM probability should be rejected'
+	}
+	// Zero-shot batch must be rejected instead of dividing by zero.
+	if _ := dec.decode_dem_batch(DemSampleResult{
+		num_detectors:   5
+		num_observables: 1
+		shots:           0
+	}) {
+		assert false, 'zero-shot batch should be rejected'
+	}
+}

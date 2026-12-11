@@ -59,6 +59,19 @@ pub fn new_mwpm_decoder(dem DetectorErrorModel) !MwpmDecoder {
 	boundary := dem.num_detectors
 	mut edges := []MwpmEdge{cap: dem.errors.len}
 	for e in dem.errors {
+		if math.is_nan(e.prob) || e.prob < 0.0 || e.prob > 1.0 {
+			return error('vql.qec: DEM error probability must be in [0, 1], got ${e.prob}')
+		}
+		for d in e.detectors {
+			if d < 0 || d >= dem.num_detectors {
+				return error('vql.qec: DEM detector index ${d} out of range [0, ${dem.num_detectors})')
+			}
+		}
+		for l in e.observables {
+			if l < 0 || l >= dem.num_observables {
+				return error('vql.qec: DEM observable index ${l} out of range [0, ${dem.num_observables})')
+			}
+		}
 		if e.detectors.len == 0 || e.prob <= 0.0 {
 			continue
 		}
@@ -237,7 +250,6 @@ pub fn (dec MwpmDecoder) decode_edges(syndrome []u8) ![]int {
 		return []int{}
 	}
 	k := defects.len
-	total := 2 * k
 	inf := f64(1e100)
 	mut dists := [][]f64{cap: k}
 	mut prevs := [][]int{cap: k}
@@ -246,27 +258,61 @@ pub fn (dec MwpmDecoder) decode_edges(syndrome []u8) ![]int {
 		dists << dist
 		prevs << prev
 	}
-	// Defect-to-defect costs come from the shortest-path metric; each defect
-	// may also pair with one of `k` interchangeable boundary copies (cost of
-	// the path to the boundary), and boundary copies pair with each other for
-	// free so a perfect matching always exists.
-	mut cost := [][]f64{len: total, init: []f64{len: total, init: inf}}
+	mut max_finite := f64(0.0)
+	mut any_boundary := false
 	for i in 0 .. k {
 		for j in i + 1 .. k {
 			d := dists[i][defects[j]]
-			cost[i][j] = d
-			cost[j][i] = d
+			if d < inf / 2 && d > max_finite {
+				max_finite = d
+			}
 		}
 		db := dists[i][dec.boundary_node]
-		for c in k .. total {
-			cost[i][c] = db
-			cost[c][i] = db
+		if db < inf / 2 {
+			any_boundary = true
+			if db > max_finite {
+				max_finite = db
+			}
 		}
 	}
-	for c1 in k .. total {
-		for c2 in c1 + 1 .. total {
-			cost[c1][c2] = 0
-			cost[c2][c1] = 0
+	if !any_boundary && k % 2 != 0 {
+		return error('vql.qec: uncorrectable syndrome: odd number of defects (${k}) with no path to the boundary')
+	}
+	// Use a bounded big-M sentinel for unreachable pairs so `maxcost - cost`
+	// retains full IEEE-754 precision on finite weights even on boundaryless
+	// (e.g. periodic/toric) or disconnected detector graphs.
+	big_m := (f64(k) + 1.0) * math.max(1.0, max_finite) + 1.0
+	total := if any_boundary { 2 * k } else { k }
+	// Defect-to-defect costs come from the shortest-path metric; when any
+	// defect can reach the boundary, add `k` interchangeable boundary copies
+	// with zero mutual cost so any even/odd subset of defects may pair with
+	// the boundary.
+	mut cost := [][]f64{len: total, init: []f64{len: total, init: big_m}}
+	for i in 0 .. total {
+		cost[i][i] = 0
+	}
+	for i in 0 .. k {
+		for j in i + 1 .. k {
+			d := dists[i][defects[j]]
+			c_ij := if d < inf / 2 { d } else { big_m }
+			cost[i][j] = c_ij
+			cost[j][i] = c_ij
+		}
+		if any_boundary {
+			db := dists[i][dec.boundary_node]
+			c_ib := if db < inf / 2 { db } else { big_m }
+			for c in k .. total {
+				cost[i][c] = c_ib
+				cost[c][i] = c_ib
+			}
+		}
+	}
+	if any_boundary {
+		for c1 in k .. total {
+			for c2 in c1 + 1 .. total {
+				cost[c1][c2] = 0
+				cost[c2][c1] = 0
+			}
 		}
 	}
 	mate := min_weight_perfect_matching(total, cost)!
@@ -309,7 +355,8 @@ pub fn (dec MwpmDecoder) decode_edges(syndrome []u8) ![]int {
 		}
 	}
 	for i, r in residual {
-		if r != syndrome[i] {
+		expected := if syndrome[i] != 0 { u8(1) } else { u8(0) }
+		if r != expected {
 			return error('vql.qec: MWPM correction does not reproduce the syndrome at detector ${i}')
 		}
 	}
@@ -361,6 +408,9 @@ pub fn (dec MwpmDecoder) decode_dem_batch(batch DemSampleResult) !f64 {
 	}
 	if batch.num_observables != dec.num_observables {
 		return error('vql.qec: batch num_observables (${batch.num_observables}) != decoder (${dec.num_observables})')
+	}
+	if batch.shots <= 0 {
+		return error('vql.qec: decode_dem_batch requires at least 1 shot, got ${batch.shots}')
 	}
 	mut failures := 0
 	for shot in 0 .. batch.shots {
