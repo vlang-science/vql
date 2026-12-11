@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: "VQL: The V Quantum Library"
+message: "If you use VQL in research or engineering work, please cite it using the metadata from this file."
+type: software
+authors:
+  - name: "Ulises Jeremias Cornejo Fandos"
+    alias: "ulises-jeremias"
+  - name: "Vlang Science Contributors"
+repository-code: "https://github.com/vlang-science/vql"
+url: "https://vlang-science.github.io/vql/"
+license: MIT
+version: "0.3.0"
+date-released: "2026-12-11"
+keywords:
+  - vlang
+  - quantum-computing
+  - quantum-simulation
+  - quantum-error-correction
+  - tensor-networks
+  - vlang-science
