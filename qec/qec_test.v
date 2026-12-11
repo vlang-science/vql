@@ -135,3 +135,72 @@ fn test_shor_9_1_3_css_builder_and_logical_error_rates() {
 	ler_dep := logical_error_rate(steane, dec_st, 0.02, 2000, 44) or { panic(err) }
 	assert ler_dep < 0.02
 }
+
+fn test_dem_and_union_find_repetition_and_surface_codes() {
+	// 1. DEM parsing roundtrip & XOR duplicate cancellation
+	dem_txt := 'error(0.05) D0 D1 L0\nerror(0.03) D1 D1 D2 L0'
+	dem_p := parse_dem(dem_txt) or { panic(err) }
+	assert dem_p.num_detectors == 3
+	assert dem_p.num_observables == 1
+	assert dem_p.errors[1].detectors == [2]
+	assert dem_p.str().contains('error(0.05) D0 D1 L0')
+
+	// 2. Rotated surface codes d = 3, 5, 7 validate cleanly
+	s3 := rotated_surface_code(3) or { panic(err) }
+	s5 := rotated_surface_code(5) or { panic(err) }
+	s7 := rotated_surface_code(7) or { panic(err) }
+	assert s3.n == 9 && s5.n == 25 && s7.n == 49
+
+	// 3. Union-Find corrects ALL single-qubit X and Z errors on d=3, 5, 7 surface codes
+	for code in [s3, s5, s7] {
+		uf_x := new_union_find_x_decoder(code) or { panic(err) }
+		uf_z := new_union_find_z_decoder(code) or { panic(err) }
+		for q in 0 .. code.n {
+			ex := pauli_single(code.n, q, .x) or { panic(err) }
+			syn_x := extract_syndrome(code, ex) or { panic(err) }
+			rec_x := uf_x.decode_pauli(syn_x) or { panic(err) }
+			res_x := rec_x.mul(ex) or { panic(err) }
+			assert is_stabilizer_equivalent(code, res_x) or { panic(err) }
+
+			ez := pauli_single(code.n, q, .z) or { panic(err) }
+			syn_z := extract_syndrome(code, ez) or { panic(err) }
+			rec_z := uf_z.decode_pauli(syn_z) or { panic(err) }
+			res_z := rec_z.mul(ez) or { panic(err) }
+			assert is_stabilizer_equivalent(code, res_z) or { panic(err) }
+		}
+	}
+
+	// 4. Weight-3 X error on d=7 surface code (49 qubits — beyond lookup tables!)
+	mut w3 := pauli_identity(s7.n) or { panic(err) }
+	w3.set(1, .x) or { panic(err) }
+	w3.set(24, .x) or { panic(err) }
+	w3.set(47, .x) or { panic(err) }
+	uf7 := new_union_find_x_decoder(s7) or { panic(err) }
+	syn7 := extract_syndrome(s7, w3) or { panic(err) }
+	rec7 := uf7.decode_pauli(syn7) or { panic(err) }
+	assert is_stabilizer_equivalent(s7, rec7.mul(w3) or { panic(err) }) or { panic(err) }
+
+	// 5. Sub-threshold scaling on DEM 64-shot batches for d=3, 5, 7 repetition & surface codes
+	p_rep := 0.08
+	mut prev_rep := p_rep
+	for d in [3, 5, 7] {
+		rc := repetition_bit_flip_code(d) or { panic(err) }
+		dem := dem_from_x_noise(rc, p_rep) or { panic(err) }
+		uf := new_union_find_decoder(dem) or { panic(err) }
+		batch := dem.sample_detectors(4000, u64(100 + d)) or { panic(err) }
+		ler := uf.decode_dem_batch(batch) or { panic(err) }
+		assert ler < prev_rep
+		prev_rep = ler
+	}
+
+	p_surf := 0.03
+	mut prev_surf := p_surf
+	for code in [s3, s5, s7] {
+		dem := dem_from_x_noise(code, p_surf) or { panic(err) }
+		uf := new_union_find_decoder(dem) or { panic(err) }
+		batch := dem.sample_detectors(4000, u64(500 + code.d)) or { panic(err) }
+		ler := uf.decode_dem_batch(batch) or { panic(err) }
+		assert ler < prev_surf
+		prev_surf = ler
+	}
+}

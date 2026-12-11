@@ -1,18 +1,21 @@
 module sim
 
+import math.bits
 import strings
 import vql.core
 
-// StabilizerTableau implements the Aaronson-Gottesman $O(n^2)$ Clifford tableau simulator.
+// StabilizerTableau implements the Aaronson-Gottesman $O(n^2)$ Clifford tableau simulator
+// using bit-packed `u64` words and branchless 64-way `rowsum` phase accumulation.
 // Rows `0..n-1` store destabilizer generators, `n..2n-1` store stabilizer generators, and row `2n` is scratch.
 pub struct StabilizerTableau {
 pub:
 	num_qubits int
 mut:
-	x    []u8
-	z    []u8
-	r    []u8
-	prng SimPrng
+	words int
+	x     []u64
+	z     []u64
+	r     []u8
+	prng  SimPrng
 }
 
 // new_stabilizer_tableau initializes the `|0...0>` stabilizer state on `num_qubits` qubits after checking memory admission.
@@ -22,16 +25,20 @@ pub fn new_stabilizer_tableau(num_qubits int, cfg SimulationConfig) !StabilizerT
 	}
 	check_stabilizer_admission(num_qubits, cfg)!
 	rows := 2 * num_qubits + 1
-	mut x := []u8{len: rows * num_qubits, init: u8(0)}
-	mut z := []u8{len: rows * num_qubits, init: u8(0)}
+	words := (num_qubits + 63) / 64
+	mut x := []u64{len: rows * words, init: u64(0)}
+	mut z := []u64{len: rows * words, init: u64(0)}
 	r := []u8{len: rows, init: u8(0)}
 	for i in 0 .. num_qubits {
 		// Destabilizer i = X_i, Stabilizer (n + i) = Z_i
-		x[i * num_qubits + i] = 1
-		z[(num_qubits + i) * num_qubits + i] = 1
+		w := i >> 6
+		bit := u64(1) << u64(i & 63)
+		x[i * words + w] = bit
+		z[(num_qubits + i) * words + w] = bit
 	}
 	return StabilizerTableau{
 		num_qubits: num_qubits
+		words:      words
 		x:          x
 		z:          z
 		r:          r
@@ -39,35 +46,39 @@ pub fn new_stabilizer_tableau(num_qubits int, cfg SimulationConfig) !StabilizerT
 	}
 }
 
-fn phase_exp_g(x1 int, z1 int, x2 int, z2 int) int {
-	if x1 == 0 && z1 == 0 {
-		return 0
-	}
-	if x1 == 1 && z1 == 1 {
-		return z2 - x2
-	}
-	if x1 == 1 && z1 == 0 {
-		return z2 * (2 * x2 - 1)
-	}
-	return x2 * (1 - 2 * z2)
-}
-
+@[direct_array_access]
 fn (mut t StabilizerTableau) rowsum(h int, i int) {
-	n := t.num_qubits
-	h_off := h * n
-	i_off := i * n
-	mut acc := 2 * int(t.r[h]) + 2 * int(t.r[i])
-	for j in 0 .. n {
-		x1 := int(t.x[i_off + j])
-		z1 := int(t.z[i_off + j])
-		x2 := int(t.x[h_off + j])
-		z2 := int(t.z[h_off + j])
-		acc += phase_exp_g(x1, z1, x2, z2)
-		t.x[h_off + j] ^= u8(x1)
-		t.z[h_off + j] ^= u8(z1)
+	words := t.words
+	h_off := h * words
+	i_off := i * words
+	mut acc1 := u64(0)
+	mut acc2 := u64(0)
+	mut xp := unsafe { &u64(t.x.data) }
+	mut zp := unsafe { &u64(t.z.data) }
+	for w in 0 .. words {
+		unsafe {
+			x1 := xp[i_off + w]
+			z1 := zp[i_off + w]
+			x2 := xp[h_off + w]
+			z2 := zp[h_off + w]
+			xn := x2 ^ x1
+			zn := z2 ^ z1
+			xp[h_off + w] = xn
+			zp[h_off + w] = zn
+
+			y1 := x1 & z1
+			y2 := x2 & z2
+			y3 := xn & zn
+			s := z1 & x2
+			c0 := y1 ^ y2 ^ y3
+			c1 := ((y1 ^ y3) & (y2 ^ y3)) ^ s
+			acc2 ^= (acc1 & c0) ^ c1
+			acc1 ^= c0
+		}
 	}
-	mod4 := ((acc % 4) + 4) % 4
-	t.r[h] = if mod4 == 2 { u8(1) } else { u8(0) }
+	total_mod4 := (u64(2) * u64(t.r[h]) + u64(2) * u64(t.r[i]) + u64(bits.ones_count_64(acc1)) +
+		u64(2) * u64(bits.ones_count_64(acc2))) & u64(3)
+	t.r[h] = if total_mod4 == 2 { u8(1) } else { u8(0) }
 }
 
 fn (t StabilizerTableau) check_qubit(q int) ! {
@@ -77,113 +88,262 @@ fn (t StabilizerTableau) check_qubit(q int) ! {
 }
 
 // h applies a Hadamard gate to qubit `a`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) h(a int) ! {
 	t.check_qubit(a)!
-	n := t.num_qubits
-	for i in 0 .. 2 * n {
-		idx := i * n + a
-		t.r[i] ^= t.x[idx] & t.z[idx]
-		tmp := t.x[idx]
-		t.x[idx] = t.z[idx]
-		t.z[idx] = tmp
+	rows := 2 * t.num_qubits
+	words := t.words
+	w := a >> 6
+	shift := u64(a & 63)
+	mut xp := unsafe { &u64(t.x.data) }
+	mut zp := unsafe { &u64(t.z.data) }
+	for i in 0 .. rows {
+		idx := i * words + w
+		unsafe {
+			xv := (xp[idx] >> shift) & u64(1)
+			zv := (zp[idx] >> shift) & u64(1)
+			t.r[i] ^= u8(xv & zv)
+			diff := (xv ^ zv) << shift
+			xp[idx] ^= diff
+			zp[idx] ^= diff
+		}
 	}
 }
 
 // s applies a phase gate `S` to qubit `a`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) s(a int) ! {
 	t.check_qubit(a)!
-	n := t.num_qubits
-	for i in 0 .. 2 * n {
-		idx := i * n + a
-		t.r[i] ^= t.x[idx] & t.z[idx]
-		t.z[idx] ^= t.x[idx]
+	rows := 2 * t.num_qubits
+	words := t.words
+	w := a >> 6
+	shift := u64(a & 63)
+	mut xp := unsafe { &u64(t.x.data) }
+	mut zp := unsafe { &u64(t.z.data) }
+	for i in 0 .. rows {
+		idx := i * words + w
+		unsafe {
+			xv := (xp[idx] >> shift) & u64(1)
+			zv := (zp[idx] >> shift) & u64(1)
+			t.r[i] ^= u8(xv & zv)
+			zp[idx] ^= xv << shift
+		}
 	}
 }
 
 // sdg applies an inverse phase gate `S^\dagger` to qubit `a`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) sdg(a int) ! {
 	t.check_qubit(a)!
-	n := t.num_qubits
-	for i in 0 .. 2 * n {
-		idx := i * n + a
-		t.r[i] ^= t.x[idx] & (t.z[idx] ^ u8(1))
-		t.z[idx] ^= t.x[idx]
+	rows := 2 * t.num_qubits
+	words := t.words
+	w := a >> 6
+	shift := u64(a & 63)
+	mut xp := unsafe { &u64(t.x.data) }
+	mut zp := unsafe { &u64(t.z.data) }
+	for i in 0 .. rows {
+		idx := i * words + w
+		unsafe {
+			xv := (xp[idx] >> shift) & u64(1)
+			zv := (zp[idx] >> shift) & u64(1)
+			t.r[i] ^= u8(xv & (zv ^ u64(1)))
+			zp[idx] ^= xv << shift
+		}
 	}
 }
 
 // x applies a Pauli-X gate to qubit `a`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) x(a int) ! {
 	t.check_qubit(a)!
-	n := t.num_qubits
-	for i in 0 .. 2 * n {
-		t.r[i] ^= t.z[i * n + a]
+	rows := 2 * t.num_qubits
+	words := t.words
+	w := a >> 6
+	shift := u64(a & 63)
+	zp := unsafe { &u64(t.z.data) }
+	for i in 0 .. rows {
+		unsafe {
+			t.r[i] ^= u8((zp[i * words + w] >> shift) & u64(1))
+		}
 	}
 }
 
 // y applies a Pauli-Y gate to qubit `a`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) y(a int) ! {
 	t.check_qubit(a)!
-	n := t.num_qubits
-	for i in 0 .. 2 * n {
-		idx := i * n + a
-		t.r[i] ^= t.x[idx] ^ t.z[idx]
+	rows := 2 * t.num_qubits
+	words := t.words
+	w := a >> 6
+	shift := u64(a & 63)
+	xp := unsafe { &u64(t.x.data) }
+	zp := unsafe { &u64(t.z.data) }
+	for i in 0 .. rows {
+		idx := i * words + w
+		unsafe {
+			t.r[i] ^= u8(((xp[idx] ^ zp[idx]) >> shift) & u64(1))
+		}
 	}
 }
 
 // z applies a Pauli-Z gate to qubit `a`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) z(a int) ! {
 	t.check_qubit(a)!
-	n := t.num_qubits
-	for i in 0 .. 2 * n {
-		t.r[i] ^= t.x[i * n + a]
+	rows := 2 * t.num_qubits
+	words := t.words
+	w := a >> 6
+	shift := u64(a & 63)
+	xp := unsafe { &u64(t.x.data) }
+	for i in 0 .. rows {
+		unsafe {
+			t.r[i] ^= u8((xp[i * words + w] >> shift) & u64(1))
+		}
 	}
 }
 
 // cx applies a controlled-X (CNOT) gate from control `a` to target `b`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) cx(a int, b int) ! {
 	t.check_qubit(a)!
 	t.check_qubit(b)!
 	if a == b {
 		return error('vql.sim: cx control and target must be distinct (${a})')
 	}
-	n := t.num_qubits
-	for i in 0 .. 2 * n {
-		ia := i * n + a
-		ib := i * n + b
-		t.r[i] ^= t.x[ia] & t.z[ib] & (t.x[ib] ^ t.z[ia] ^ u8(1))
-		t.x[ib] ^= t.x[ia]
-		t.z[ia] ^= t.z[ib]
+	rows := 2 * t.num_qubits
+	words := t.words
+	wa := a >> 6
+	sa := u64(a & 63)
+	wb := b >> 6
+	sb := u64(b & 63)
+	mut xp := unsafe { &u64(t.x.data) }
+	mut zp := unsafe { &u64(t.z.data) }
+	for i in 0 .. rows {
+		ia := i * words + wa
+		ib := i * words + wb
+		unsafe {
+			xa := (xp[ia] >> sa) & u64(1)
+			za := (zp[ia] >> sa) & u64(1)
+			xb := (xp[ib] >> sb) & u64(1)
+			zb := (zp[ib] >> sb) & u64(1)
+			t.r[i] ^= u8(xa & zb & (xb ^ za ^ u64(1)))
+			xp[ib] ^= xa << sb
+			zp[ia] ^= zb << sa
+		}
 	}
 }
 
 // cz applies a controlled-Z gate between qubits `a` and `b`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) cz(a int, b int) ! {
-	t.h(b)!
-	t.cx(a, b)!
-	t.h(b)!
+	t.check_qubit(a)!
+	t.check_qubit(b)!
+	if a == b {
+		return error('vql.sim: cz control and target must be distinct (${a})')
+	}
+	rows := 2 * t.num_qubits
+	words := t.words
+	wa := a >> 6
+	sa := u64(a & 63)
+	wb := b >> 6
+	sb := u64(b & 63)
+	xp := unsafe { &u64(t.x.data) }
+	mut zp := unsafe { &u64(t.z.data) }
+	for i in 0 .. rows {
+		ia := i * words + wa
+		ib := i * words + wb
+		unsafe {
+			xa := (xp[ia] >> sa) & u64(1)
+			za := (zp[ia] >> sa) & u64(1)
+			xb := (xp[ib] >> sb) & u64(1)
+			zb := (zp[ib] >> sb) & u64(1)
+			t.r[i] ^= u8(xa & xb & (za ^ zb))
+			zp[ia] ^= xb << sa
+			zp[ib] ^= xa << sb
+		}
+	}
 }
 
 // cy applies a controlled-Y gate from control `a` to target `b`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) cy(a int, b int) ! {
-	t.sdg(b)!
-	t.cx(a, b)!
-	t.s(b)!
+	t.check_qubit(a)!
+	t.check_qubit(b)!
+	if a == b {
+		return error('vql.sim: cy control and target must be distinct (${a})')
+	}
+	rows := 2 * t.num_qubits
+	words := t.words
+	wa := a >> 6
+	sa := u64(a & 63)
+	wb := b >> 6
+	sb := u64(b & 63)
+	mut xp := unsafe { &u64(t.x.data) }
+	mut zp := unsafe { &u64(t.z.data) }
+	for i in 0 .. rows {
+		ia := i * words + wa
+		ib := i * words + wb
+		unsafe {
+			xa := (xp[ia] >> sa) & u64(1)
+			za := (zp[ia] >> sa) & u64(1)
+			xb := (xp[ib] >> sb) & u64(1)
+			zb := (zp[ib] >> sb) & u64(1)
+			zb_p := zb ^ xb
+			xb_pp := xb ^ xa
+			t.r[i] ^= u8((xb & (zb ^ u64(1))) ^ (xa & zb_p & (xb ^ za ^ u64(1))) ^ (xb_pp & zb_p))
+			xp[ib] ^= xa << sb
+			zp[ia] ^= zb_p << sa
+			zp[ib] ^= xa << sb
+		}
+	}
 }
 
 // swap exchanges qubits `a` and `b`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) swap(a int, b int) ! {
-	t.cx(a, b)!
-	t.cx(b, a)!
-	t.cx(a, b)!
+	t.check_qubit(a)!
+	t.check_qubit(b)!
+	if a == b {
+		return
+	}
+	rows := 2 * t.num_qubits
+	words := t.words
+	wa := a >> 6
+	sa := u64(a & 63)
+	wb := b >> 6
+	sb := u64(b & 63)
+	mut xp := unsafe { &u64(t.x.data) }
+	mut zp := unsafe { &u64(t.z.data) }
+	for i in 0 .. rows {
+		ia := i * words + wa
+		ib := i * words + wb
+		unsafe {
+			xa := (xp[ia] >> sa) & u64(1)
+			xb := (xp[ib] >> sb) & u64(1)
+			dx := xa ^ xb
+			xp[ia] ^= dx << sa
+			xp[ib] ^= dx << sb
+
+			za := (zp[ia] >> sa) & u64(1)
+			zb := (zp[ib] >> sb) & u64(1)
+			dz := za ^ zb
+			zp[ia] ^= dz << sa
+			zp[ib] ^= dz << sb
+		}
+	}
 }
 
 // measure_z performs a projective Z-basis measurement on qubit `a` and returns `0` or `1`.
+@[direct_array_access]
 pub fn (mut t StabilizerTableau) measure_z(a int) !int {
 	t.check_qubit(a)!
 	n := t.num_qubits
+	words := t.words
+	w := a >> 6
+	bit := u64(1) << u64(a & 63)
 	mut p := -1
 	for row in n .. 2 * n {
-		if t.x[row * n + a] == 1 {
+		if (t.x[row * words + w] & bit) != 0 {
 			p = row
 			break
 		}
@@ -192,34 +352,36 @@ pub fn (mut t StabilizerTableau) measure_z(a int) !int {
 	if p != -1 {
 		// Random measurement outcome
 		for i in 0 .. 2 * n {
-			if i != p && t.x[i * n + a] == 1 {
+			if i != p && (t.x[i * words + w] & bit) != 0 {
 				t.rowsum(i, p)
 			}
 		}
 		destab := p - n
-		for j in 0 .. n {
-			t.x[destab * n + j] = t.x[p * n + j]
-			t.z[destab * n + j] = t.z[p * n + j]
-			t.x[p * n + j] = 0
-			t.z[p * n + j] = 0
+		d_off := destab * words
+		p_off := p * words
+		for j in 0 .. words {
+			t.x[d_off + j] = t.x[p_off + j]
+			t.z[d_off + j] = t.z[p_off + j]
+			t.x[p_off + j] = 0
+			t.z[p_off + j] = 0
 		}
 		t.r[destab] = t.r[p]
-		t.z[p * n + a] = 1
-		bit := t.prng.next_bit()
-		t.r[p] = bit
-		return int(bit)
+		t.z[p_off + w] = bit
+		out_bit := t.prng.next_bit()
+		t.r[p] = out_bit
+		return int(out_bit)
 	}
 
 	// Deterministic measurement outcome: accumulate in scratch row 2n
 	scratch := 2 * n
-	s_off := scratch * n
-	for j in 0 .. n {
+	s_off := scratch * words
+	for j in 0 .. words {
 		t.x[s_off + j] = 0
 		t.z[s_off + j] = 0
 	}
 	t.r[scratch] = 0
 	for i in 0 .. n {
-		if t.x[i * n + a] == 1 {
+		if (t.x[i * words + w] & bit) != 0 {
 			t.rowsum(scratch, i + n)
 		}
 	}
@@ -289,14 +451,18 @@ pub fn simulate_stabilizer(circ core.Circuit, cfg SimulationConfig) !(Stabilizer
 // stabilizer_generators formats the `n` stabilizer generator rows (`+IXZ...` / `-IXZ...`) with qubit 0 at index 0.
 pub fn (t StabilizerTableau) stabilizer_generators() []string {
 	n := t.num_qubits
+	words := t.words
 	mut gens := []string{cap: n}
 	for i in 0 .. n {
 		row := n + i
+		r_off := row * words
 		mut sb := strings.new_builder(n + 1)
 		sb.write_u8(if t.r[row] == 1 { `-` } else { `+` })
 		for q in 0 .. n {
-			xv := t.x[row * n + q]
-			zv := t.z[row * n + q]
+			w := q >> 6
+			shift := u64(q & 63)
+			xv := (t.x[r_off + w] >> shift) & u64(1)
+			zv := (t.z[r_off + w] >> shift) & u64(1)
 			ch := match true {
 				xv == 0 && zv == 0 { `I` }
 				xv == 1 && zv == 0 { `X` }

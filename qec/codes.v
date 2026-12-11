@@ -150,3 +150,91 @@ pub fn surface_distance_3() !StabilizerCode {
 	code.validate()!
 	return code
 }
+
+// rotated_surface_code constructs the `[[d^2, 1, d]]` rotated planar surface code for odd distance `d >= 3`.
+pub fn rotated_surface_code(distance int) !StabilizerCode {
+	if distance < 3 || (distance & 1) == 0 {
+		return error('vql.qec: rotated_surface_code requires odd distance >= 3, got ${distance}')
+	}
+	if distance == 3 {
+		return surface_distance_3()
+	}
+	n := distance * distance
+	mut stabs := []PauliString{cap: n - 1}
+
+	// Bulk Z plaquettes: (r + c) even, 0 <= r,c < d-1
+	for r in 0 .. distance - 1 {
+		for c in 0 .. distance - 1 {
+			if ((r + c) & 1) == 0 {
+				mut p := pauli_identity(n)!
+				p.set(r * distance + c, .z)!
+				p.set(r * distance + (c + 1), .z)!
+				p.set((r + 1) * distance + c, .z)!
+				p.set((r + 1) * distance + (c + 1), .z)!
+				stabs << p
+			}
+		}
+	}
+	// Top and bottom boundary Z plaquettes
+	for c in 0 .. distance - 1 {
+		if (c & 1) == 1 {
+			mut p := pauli_identity(n)!
+			p.set(c, .z)!
+			p.set(c + 1, .z)!
+			stabs << p
+		} else {
+			mut p := pauli_identity(n)!
+			base := (distance - 1) * distance
+			p.set(base + c, .z)!
+			p.set(base + c + 1, .z)!
+			stabs << p
+		}
+	}
+
+	// Bulk X plaquettes: (r + c) odd, 0 <= r,c < d-1
+	for r in 0 .. distance - 1 {
+		for c in 0 .. distance - 1 {
+			if ((r + c) & 1) == 1 {
+				mut p := pauli_identity(n)!
+				p.set(r * distance + c, .x)!
+				p.set(r * distance + (c + 1), .x)!
+				p.set((r + 1) * distance + c, .x)!
+				p.set((r + 1) * distance + (c + 1), .x)!
+				stabs << p
+			}
+		}
+	}
+	// Left and right boundary X plaquettes
+	for r in 0 .. distance - 1 {
+		if (r & 1) == 0 {
+			mut p := pauli_identity(n)!
+			p.set(r * distance, .x)!
+			p.set((r + 1) * distance, .x)!
+			stabs << p
+		} else {
+			mut p := pauli_identity(n)!
+			p.set(r * distance + (distance - 1), .x)!
+			p.set((r + 1) * distance + (distance - 1), .x)!
+			stabs << p
+		}
+	}
+
+	mut lx := pauli_identity(n)!
+	mut lz := pauli_identity(n)!
+	for i in 0 .. distance {
+		lx.set(i, .x)!
+		lz.set(i * distance, .z)!
+	}
+
+	code := StabilizerCode{
+		name:        'surface_distance_${distance}'
+		n:           n
+		k:           1
+		d:           distance
+		stabilizers: stabs
+		logical_x:   [lx]
+		logical_z:   [lz]
+	}
+	code.validate()!
+	return code
+}
