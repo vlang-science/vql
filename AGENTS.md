@@ -27,7 +27,8 @@ Computing library** in the Vlang Science stack (`ADR-001`, `ADR-003`).
 | `sim/` | Memory admission (`memory.v`), `StateVector`, `DensityMatrix`, `StabilizerTableau`, `MatrixProductState`, `trajectories.v` | Strict OOM & 32-bit slice guards |
 | `qis/` | `fidelity`, `trace_distance`, `purity`, `von_neumann_entropy`, `partial_trace`, tomography, Schmidt, concurrence, negativity | Operates on `StateVector` / `DensityMatrix` |
 | `algo/` | Bell, GHZ, QFT/IQFT, DJ, Grover, VQE (`vqe_optimize_h2`), Teleportation, QPE, BV, QAOA MaxCut, Shor `N=15` | Returns `core.Circuit` / `VqeResult` |
-| `qec/` | Symplectic `PauliString`, bit/phase-flip, Steane, Surface-3, Shor `[[9,1,3]]`, CSS builder, decoders, `logical_error_rate` | Verified across single-qubit & multi-distance codes |
+| `qec/` | Symplectic `PauliString`, bit/phase-flip, Steane, Surface-3, Shor `[[9,1,3]]`, CSS builder, decoders, circuit noise channels | Verified across single-qubit & multi-distance codes |
+| `adapters/vsl/` | Optional VSL bridge (`-d vql_vsl` paired `_d_`/`_notd_` files) | Zero `vsl` dependency in default builds |
 | `examples/` | 9 standalone runnable `main.v` quantum programs + `examples/README.md` | Compiled & executed by `bin/test` |
 | `benchmarks/` | Reproducible `-prod` benchmarks (`vql_bench.v`, `run_benchmarks.py`, `benchmarks/README.md`) | Warm-up outside timing loops |
 | `assets/` | Brand vector/raster logos (`vql-logo.svg`, `vql-logo.png`) | Used by `README.md` and portal |

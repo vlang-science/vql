@@ -21,6 +21,7 @@ import json2
 import math.complex
 import vql.algo
 import vql.core
+import vql.qec
 import vql.qis
 import vql.sim
 
@@ -59,6 +60,7 @@ struct ProbeOutput {
 	concurrence  f64
 	negativity   f64
 	tomo_dm      []ComplexOut
+	qec_noise_dm []ComplexOut
 }
 
 fn main() {
@@ -112,6 +114,12 @@ fn main() {
 	mps := sim.simulate_mps(mps_c, sim.MpsConfig{ max_bond_dim: 16, sim_cfg: cfg }) or { panic(err) }
 	sv_mps := mps.to_statevector(cfg) or { panic(err) }
 
+	// QEC phase_damping + combined_damping + two_qubit_depolarizing check
+	mut dm_qec := sim.density_matrix_from_statevector(sv_bell, cfg) or { panic(err) }
+	dm_qec.apply_kraus(qec.phase_damping_channel(0.28) or { panic(err) }, [0]) or { panic(err) }
+	dm_qec.apply_kraus(qec.combined_damping_channel(0.15, 0.12) or { panic(err) }, [1]) or { panic(err) }
+	dm_qec.apply_kraus(qec.two_qubit_depolarizing_channel(0.10) or { panic(err) }, [0, 1]) or { panic(err) }
+
 	out := ProbeOutput{
 		gate_h:      to_out(gh)
 		gate_rx:     to_out(grx)
@@ -128,9 +136,10 @@ fn main() {
 		fidelity:    fid
 		trace_dist:  td
 		mps_4q_sv:   to_out(sv_mps.amplitudes)
-		concurrence: conc
-		negativity:  neg
-		tomo_dm:     to_out(dm_tomo.data)
+		concurrence:  conc
+		negativity:   neg
+		tomo_dm:      to_out(dm_tomo.data)
+		qec_noise_dm: to_out(dm_qec.data)
 	}
 	println(json2.encode(out))
 }
@@ -332,6 +341,34 @@ def main() -> int:
     psi_mps_ref = gate_nq(RZ05, 2, 4) @ psi_mps_ref
     psi_mps_ref = cx_nq(3, 2, 4) @ psi_mps_ref
     assert np.allclose(to_complex_array(data["mps_4q_sv"]), psi_mps_ref, atol=1e-10)
+
+    # 5. Verify QEC phase_damping + combined_damping + two_qubit_depolarizing
+    lam_pd = 0.28
+    pd_ops = [
+        np.array([[1, 0], [0, math.sqrt(1.0 - lam_pd)]], dtype=np.complex128),
+        np.array([[0, 0], [0, math.sqrt(lam_pd)]], dtype=np.complex128),
+    ]
+    gam_c, lam_c = 0.15, 0.12
+    ad_c = [
+        np.array([[1, 0], [0, math.sqrt(1.0 - gam_c)]], dtype=np.complex128),
+        np.array([[0, math.sqrt(gam_c)], [0, 0]], dtype=np.complex128),
+    ]
+    pd_c = [
+        np.array([[1, 0], [0, math.sqrt(1.0 - lam_c)]], dtype=np.complex128),
+        np.array([[0, 0], [0, math.sqrt(lam_c)]], dtype=np.complex128),
+    ]
+    rho_qec = apply_single_qubit_kraus_le(rho_clean, pd_ops, 0, 2)
+    rho_qec = apply_single_qubit_kraus_le(rho_qec, ad_c, 1, 2)
+    rho_qec = apply_single_qubit_kraus_le(rho_qec, pd_c, 1, 2)
+    p2 = 0.10
+    paulis = [I2, X2, Y2, Z2]
+    rho_dep2 = np.zeros_like(rho_qec)
+    for p1_op in paulis:
+        for p0_op in paulis:
+            op2 = np.kron(p1_op, p0_op)
+            w = (1.0 - p2) if (p1_op is I2 and p0_op is I2) else (p2 / 15.0)
+            rho_dep2 += w * (op2 @ rho_qec @ op2.conj().T)
+    assert np.allclose(to_complex_array(data["qec_noise_dm"]).reshape(4, 4), rho_dep2, atol=1e-10)
 
     print("verify_numpy: ALL DIFFERENTIAL CHECKS PASSED (max tol <= 1e-10)")
     return 0

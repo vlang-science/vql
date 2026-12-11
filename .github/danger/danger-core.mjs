@@ -2,6 +2,7 @@ export const VQL_DANGER_CONFIG = {
 	repoName: 'vlang-science/vql',
 	knownTopLevelDirs: [
 		'.github',
+		'adapters',
 		'algo',
 		'assets',
 		'benchmarks',
