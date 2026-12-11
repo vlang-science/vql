@@ -19,3 +19,6 @@ __pycache__/
 *.swp
 *.swo
 *~
+
+# MegaLinter
+megalinter-reports/

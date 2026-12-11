@@ -20,7 +20,55 @@ on:
       - main
 
 jobs:
+  changes:
+    name: Detect relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_code: ${{ steps.filter.outputs.run_code }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "run_code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base="$PR_BASE_SHA"
+            head="$PR_HEAD_SHA"
+          else
+            base="$PUSH_BEFORE_SHA"
+            head="HEAD"
+          fi
+          if [[ -z "$base" || "$base" =~ ^0{40}$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "run_code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mapfile -t changed < <(git diff --name-only "$base" "$head")
+          run_code=false
+          for f in "${changed[@]}"; do
+            case "$f" in
+              *.md|docs/*|CITATION.cff|.github/ISSUE_TEMPLATE/*|.github/PULL_REQUEST_TEMPLATE.md) ;;
+              *) run_code=true; break ;;
+            esac
+          done
+          echo "run_code=$run_code" >> "$GITHUB_OUTPUT"
+
   test-linux:
+    needs: changes
+    if: needs.changes.outputs.run_code == 'true'
     name: CI Gate (${{ matrix.os }} ${{ matrix.mode }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -61,3 +109,22 @@ jobs:
         run: |
           python3 -m pip install --quiet numpy
           python3 "$HOME/.vmodules/vql/tools/verify_numpy.py"
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [changes, test-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify CI Gate status
+        env:
+          CHANGES_RES: ${{ needs.changes.result }}
+          TESTS_RES: ${{ needs.test-linux.result }}
+        run: |
+          for r in "$CHANGES_RES" "$TESTS_RES"; do
+            case "$r" in
+              success|skipped) ;;
+              *) echo "Upstream job failed or was cancelled: $r"; exit 1 ;;
+            esac
+          done
