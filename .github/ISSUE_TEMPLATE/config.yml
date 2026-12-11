@@ -1,5 +1,9 @@
+---
 blank_issues_enabled: false
 contact_links:
-  - name: 💬 General Question
-    url: https://github.com/orgs/vlang-science/discussions
-    about: Please ask and answer general ecosystem questions in Discussions
+  - name: 📚 Documentation & Ecosystem Portal
+    url: https://vlang-science.github.io/vql/
+    about: Browse VQL architecture, simulation guides, and API documentation
+  - name: 🔒 Report a Security Vulnerability (Private)
+    url: https://github.com/vlang-science/vql/security/advisories/new
+    about: Privately report security or quantum simulation vulnerabilities
