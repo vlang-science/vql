@@ -1,8 +1,14 @@
 # Link checking for public documentation. Portal route /vql/ is deployed by M10-PORTAL;
-# GitHub Projects pages require authenticated browser sessions.
+# GitHub Projects pages require authenticated browser sessions; lockfiles contain
+# third-party funding URLs that frequently return HTTP 403 to CI runners.
 exclude = [
   '^https://vlang-science\.github\.io/vql(?:/.*)?$',
   '^https://github\.com/orgs/vlang-science/projects/.*$',
+]
+
+exclude_path = [
+  '.github/danger/package-lock.json',
+  'megalinter-reports',
 ]
 
 timeout = 30
