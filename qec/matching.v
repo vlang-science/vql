@@ -531,7 +531,10 @@ fn (mut s MwMatching) augment_matching(v_ int, w_ int) {
 // verify_optimum checks the primal-dual optimality conditions. Asserts are
 // compiled out in production builds.
 fn (s &MwMatching) verify_optimum() {
-	vtol := math.max(s.tol * 1e3, 1e-9 * math.max(1.0, s.maxweight))
+	// Keep the optimality check meaningful at every weight scale: an absolute
+	// floor would be far larger than every slack when maxweight << 1.
+	scale := math.abs(s.maxweight)
+	vtol := math.max(s.tol * 1e3, math.max(1e-9 * scale, 64.0 * 2.220446049250313e-16 * scale))
 	mut vdualoffset := f64(0)
 	if s.maxcardinality {
 		mut min_d := s.dualvar[0]
