@@ -1,13 +1,16 @@
 # VQL v0.3.0 Benchmark Results
 
-Measured on **2026-12-11** with pinned single-core execution (`taskset -c 0`) and AVX2/FMA production builds.
+Measured on **2026-12-11** with pinned single-core execution (`taskset -c 0`) and AVX2/FMA
+production builds.
 
 ## Environment & Flags
 
 - **Host:** `x86_64` AMD Ryzen 9 5900X (`Linux-7.3.8-arch1-1-x86_64-with-glibc2.44`)
 - **Compiler:** `V 0.5.3 60dc762` / `gcc (GCC) 16.2.1 20260810`
 - **Python / NumPy:** `Python 3.14.10` / `NumPy 2.5.5`
-- **VQL build flags:** `v -no-parallel -prod -no-prod-options -cc gcc -cflags -O3 -cflags -march=native -cflags -mavx2 -cflags -mfma -cflags -fno-lto`
+- **VQL build flags:**
+  `v -no-parallel -prod -no-prod-options -cc gcc` with
+  `-cflags -O3 -cflags -march=native -cflags -mavx2 -cflags -mfma -cflags -fno-lto`
 - **C11 build flags:** `gcc -std=c11 -O3 -march=native -mavx2 -mfma -lm`
 - **Pinning:** `taskset -c 0`, `VJOBS=1`, `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`
 - **Reproduce:** `python3 benchmarks/run_benchmarks.py`
@@ -21,7 +24,9 @@ Measured on **2026-12-11** with pinned single-core execution (`taskset -c 0`) an
 | `n = 14` | 8 | 17.661 | **0.548** | 0.397 | 11.442 | **20.86x** | 1.38x |
 | `n = 16` | 4 | — | **2.393** | 1.942 | 49.063 | **20.50x** | 1.23x |
 
-*Note: VQL v0.2.0 baseline at `n = 8, 12, 14` was measured on the same host prior to the zero-alloc kernel, 1-qubit gate fusion, and AVX2/FMA optimizations (`n = 14`: `17.661 ms -> 0.548 ms`, **32.2x faster**).*
+*Note: VQL v0.2.0 baseline at `n = 8, 12, 14` was measured on the same host prior to the
+zero-alloc kernel, 1-qubit gate fusion, and AVX2/FMA optimizations
+(`n = 14`: `17.661 ms -> 0.548 ms`, **32.2x faster**).*
 
 ## 2. StabilizerTableau GHZ + Measurement
 
