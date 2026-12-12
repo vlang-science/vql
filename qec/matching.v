@@ -532,9 +532,11 @@ fn (mut s MwMatching) augment_matching(v_ int, w_ int) {
 // compiled out in production builds.
 fn (s &MwMatching) verify_optimum() {
 	// Keep the optimality check meaningful at every weight scale: an absolute
-	// floor would be far larger than every slack when maxweight << 1.
+	// floor would be far larger than every slack when maxweight << 1. s.tol is
+	// maxweight * 1e-12 and 64 * machine epsilon is far below 1e-9, so the
+	// tolerance is 1e-9 * maxweight.
 	scale := math.abs(s.maxweight)
-	vtol := math.max(s.tol * 1e3, math.max(1e-9 * scale, 64.0 * 2.220446049250313e-16 * scale))
+	vtol := 1e-9 * scale
 	mut vdualoffset := f64(0)
 	if s.maxcardinality {
 		mut min_d := s.dualvar[0]
