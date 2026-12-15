@@ -151,3 +151,58 @@ fn test_mwpm_disconnected_component_and_input_validation() {
 		assert false, 'zero-shot batch should be rejected'
 	}
 }
+
+fn test_mwpm_code_backed_corrects_single_qubit_errors_d5_d7() {
+	// The d=3 case above uses the smallest surface code, small enough for a
+	// lookup table; d=5 and d=7 exercise the scalable blossom matcher
+	// ([25,1,5] and [49,1,7] codes).
+	for d in [5, 7] {
+		code := rotated_surface_code(d)!
+		mx := new_mwpm_x_decoder(code)!
+		mz := new_mwpm_z_decoder(code)!
+		for q in 0 .. code.n {
+			err_x := pauli_single(code.n, q, .x)!
+			syn_x := extract_syndrome(code, err_x)!
+			rec_x := mx.decode_pauli(syn_x)!
+			res_x := rec_x.mul(err_x)!
+			assert is_stabilizer_equivalent(code, res_x)!, 'd=${d}: X error on qubit ${q} was not corrected'
+			err_z := pauli_single(code.n, q, .z)!
+			syn_z := extract_syndrome(code, err_z)!
+			rec_z := mz.decode_pauli(syn_z)!
+			res_z := rec_z.mul(err_z)!
+			assert is_stabilizer_equivalent(code, res_z)!, 'd=${d}: Z error on qubit ${q} was not corrected'
+		}
+	}
+}
+
+fn test_mwpm_corrects_weight_three_error_d7() {
+	// Weight-3 X error on the [49,1,7] code: beyond any lookup table, and inside
+	// the code's t=3 correction radius.
+	code := rotated_surface_code(7)!
+	mut err := pauli_identity(code.n)!
+	err.set(1, .x)!
+	err.set(24, .x)!
+	err.set(47, .x)!
+	dec := new_mwpm_x_decoder(code)!
+	syn := extract_syndrome(code, err)!
+	rec := dec.decode_pauli(syn)!
+	assert is_stabilizer_equivalent(code, rec.mul(err)!)!, 'weight-3 X error on d=7 was not corrected'
+}
+
+fn test_mwpm_combined_xz_dem_improves_with_distance() {
+	// dem_from_stabilizer_code carries both X- and Z-noise mechanisms and 2k
+	// observables (logical_z flips from X errors, logical_x flips from Z errors).
+	p := 0.03
+	mut rates := []f64{}
+	for d in [3, 5, 7] {
+		code := rotated_surface_code(d)!
+		dem := dem_from_stabilizer_code(code, p, p)!
+		assert dem.num_observables == 2 * code.k
+		dec := new_mwpm_decoder(dem)!
+		batch := dem.sample_detectors(10000, u64(900 + d))!
+		rates << dec.decode_dem_batch(batch)!
+	}
+	assert rates[0] > 0.0, 'd=3 should have a non-zero logical error rate at p=${p}'
+	assert rates[0] > rates[1], 'd=5 (${rates[1]}) should beat d=3 (${rates[0]})'
+	assert rates[1] > rates[2], 'd=7 (${rates[2]}) should beat d=5 (${rates[1]})'
+}

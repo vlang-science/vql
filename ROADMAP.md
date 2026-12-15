@@ -62,5 +62,4 @@ Computing library** in the Vlang Science ecosystem.
     VSL compute backend gated behind `-d vql_vsl`. GPU state-vector and batch-sampling kernels are
     tracked in [#4](https://github.com/vlang-science/vql/issues/4).
 - **v0.5.0 — Advanced QEC Decoders (`qec/`):**
-  - Minimum-Weight Perfect Matching (MWPM) graph matching and Belief Propagation + OSD decoders
-    for higher-distance rotated surface and qLDPC codes.
+  - Belief Propagation + OSD decoders, circuit-level DEM extraction, and qLDPC code support.

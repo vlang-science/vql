@@ -63,7 +63,8 @@ reference quantum algorithms, and Quantum Error Correction (QEC) codes and decod
 - `vql.qec` — Symplectic `PauliString`, `bit_flip_3`, `phase_flip_3`, `steane_7_1_3`,
   `surface_distance_3`, `rotated_surface_code(d)`, `shor_9_1_3`, `repetition_bit_flip_code`,
   `css_code_from_checks`, Stim-compatible **`DetectorErrorModel` (DEM)**, $O(n\,\alpha(n))$
-  **`UnionFindDecoder`**, and `logical_error_rate` Monte Carlo estimation.
+  **`UnionFindDecoder`**, dense-blossom **`MwpmDecoder`** (minimum-weight perfect matching with
+  boundary handling, validated at d = 3, 5, 7), and `logical_error_rate` Monte Carlo estimation.
 
 <div align="center">
   <p>
