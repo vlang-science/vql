@@ -58,5 +58,4 @@ Computing library** in the Vlang Science ecosystem.
   - Opt-in `vsl` / GPU compute adapter subpackage behind explicit build flags, keeping core
     `vql` (`v.mod`) strictly `dependencies: []`.
 - **v0.5.0 — Advanced QEC Decoders (`qec/`):**
-  - Minimum-Weight Perfect Matching (MWPM) graph matching and Belief Propagation + OSD decoders
-    for higher-distance rotated surface and qLDPC codes.
+  - Belief Propagation + OSD decoders, circuit-level DEM extraction, and qLDPC code support.

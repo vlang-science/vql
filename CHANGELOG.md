@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CODE_OF_CONDUCT.md`, `Makefile`, `lychee.toml`, linter configs, Dependabot, zizmor,
   MegaLinter workflow, and `changes` + `CI Gate` aggregator in `ci.yml`.
 - QEC circuit noise channels, OpenQASM 3.0 control flow, and gated `-d vql_vsl` adapter bridge.
+- Dense-blossom minimum-weight perfect matching `MwpmDecoder` for `DetectorErrorModel`s,
+  validated on rotated surface codes at d = 3, 5, 7.
 
 ## [0.3.0] - 2026-12-11
 
