@@ -74,3 +74,6 @@ budget to `min(max_memory_bytes, mem_available)`. Exceeding the effective budget
   and circuit-level noise channels.
 - `vql.adapters.vsl`: Optional `vsl.la`/`vsl.stats` bridge gated behind `-d vql_vsl`
   (`_d_vql_vsl.v` / `_notd_vql_vsl.v`) so default builds keep `dependencies: []`.
+- `vql.adapters.compute`: Backend-neutral compute adapter (`BackendKind`, `BackendInfo`,
+  `ComputeAdapter`) with an always-available pure-V CPU backend delegating to `vql.sim` and an
+  optional VSL compute backend gated behind `-d vql_vsl` (`_d_vql_vsl.v` / `_notd_vql_vsl.v`).
