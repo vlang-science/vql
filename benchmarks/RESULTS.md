@@ -13,7 +13,7 @@ production builds.
   `-cflags -O3 -cflags -march=native -cflags -mavx2 -cflags -mfma -cflags -fno-lto`
 - **C11 build flags:** `gcc -std=c11 -O3 -march=native -mavx2 -mfma -lm`
 - **Pinning:** `taskset -c 0`, `VJOBS=1`, `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`
-- **Reproduce:** `python3 benchmarks/run_benchmarks.py`
+- **Reproduce:** `v run benchmarks/run_benchmarks.vsh`
 
 ## 1. StateVector (4-layer RY + RZ + linear CX)
 

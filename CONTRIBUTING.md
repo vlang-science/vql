@@ -86,7 +86,7 @@ flock /tmp/vlang_science_v.lock systemd-run --user --scope --quiet \
   --working-directory="$HOME/.vmodules" -p MemoryMax=2G -p MemorySwapMax=0 \
   -p CPUQuota=150% /usr/bin/env VJOBS=1 v -no-parallel -cc gcc check-md -hide-warnings \
   ./vql/README.md ./vql/CONTRIBUTING.md
-python3 vql/tools/audit_public_docs.py --root vql --summary
+v run vql/tools/audit_public_docs.vsh --root vql --summary
 node --test vql/.github/danger/dangerfile.test.mjs
 ./vql/bin/test
 python3 vql/tools/verify_numpy.py
