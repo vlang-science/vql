@@ -22,7 +22,7 @@ permissions:
 jobs:
   lint:
     name: V Lint Gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout VQL
@@ -31,16 +31,16 @@ jobs:
           persist-credentials: false
           path: vql
 
-      - name: Audit public documentation
-        run: python3 vql/tools/audit_public_docs.py --root vql --summary
-
-      - name: Check test runner syntax
-        run: bash -n vql/bin/test
-
       - name: Setup V
         uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
         with:
-          version: 60dc7622e6bc12996707172281b0e2dc8ee8445a
+          version: d2b01321dec1f438454c0f9cd3c19784381e1564
+
+      - name: Audit public documentation
+        run: v run vql/tools/audit_public_docs.vsh --root vql --summary
+
+      - name: Check test runner syntax
+        run: bash -n vql/bin/test
 
       - name: Setup VQL module
         run: |
@@ -49,7 +49,7 @@ jobs:
 
       - name: Check V formatting
         run: |
-          mapfile -t v_files < <(git -C ~/.vmodules/vql ls-files '*.v')
+          mapfile -t v_files < <(git -C ~/.vmodules/vql ls-files '*.v' '*.vsh')
           for i in "${!v_files[@]}"; do
             v_files[i]="./vql/${v_files[i]}"
           done

@@ -115,10 +115,10 @@ fn main() {
 
 ```bash
 ./bin/test
-python3 tools/audit_public_docs.py --summary
+v run tools/audit_public_docs.vsh --summary
 node --test .github/danger/dangerfile.test.mjs
 python3 tools/verify_numpy.py
-python3 benchmarks/run_benchmarks.py
+v run benchmarks/run_benchmarks.vsh
 ```
 
 ## Community Acknowledgements & Prior Art

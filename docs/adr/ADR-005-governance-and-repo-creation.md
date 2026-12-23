@@ -7,7 +7,7 @@
 ## Decision
 
 1. **Pre-Creation Gate:** Do not create `vlang-science/vql` on GitHub until ADRs, maintenance
-   model (`MAINTAINERS.md`), governance tooling (`dangerfile.js`, `audit_public_docs.py`,
+   model (`MAINTAINERS.md`), governance tooling (`dangerfile.js`, `audit_public_docs.vsh`,
    `bin/test`, CI workflows), and independent Stage 3 Gate 2 review pass.
 2. **Independent SemVer Releases:** `vql` uses independent semantic versioning (`0.1.0`) without
    lockstep coupling to `vsl`/`vtl`.

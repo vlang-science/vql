@@ -30,9 +30,9 @@ Computing library** in the Vlang Science stack (`ADR-001`, `ADR-003`).
 | `qec/` | Symplectic `PauliString`, bit/phase-flip, Steane, Surface-3, Shor `[[9,1,3]]`, CSS builder, decoders, circuit noise channels | Verified across single-qubit & multi-distance codes |
 | `adapters/vsl/` | Optional VSL bridge (`-d vql_vsl` paired `_d_`/`_notd_` files) | Zero `vsl` dependency in default builds |
 | `examples/` | 9 standalone runnable `main.v` quantum programs + `examples/README.md` | Compiled & executed by `bin/test` |
-| `benchmarks/` | Reproducible `-prod` benchmarks (`vql_bench.v`, `run_benchmarks.py`, `benchmarks/README.md`) | Warm-up outside timing loops |
+| `benchmarks/` | Reproducible `-prod` benchmarks (`vql_bench.v`, `run_benchmarks.vsh`, `benchmarks/README.md`) | Warm-up outside timing loops |
 | `assets/` | Brand vector/raster logos (`vql-logo.svg`, `vql-logo.png`) | Used by `README.md` and portal |
-| `bin/`, `tools/`, `.github/` | Sequential runner (`bin/test`), `audit_public_docs.py`, `verify_numpy.py`, Danger.js, templates | |
+| `bin/`, `tools/`, `.github/` | Sequential runner (`bin/test`), `audit_public_docs.vsh`, `verify_numpy.py`, Danger.js, templates | |
 | `docs/` | Architecture guide and ADRs (`ADR-001`, `ADR-003`, `ADR-005`) | Tracked on [Project #4](https://github.com/orgs/vlang-science/projects/4) |
 
 Do **not** introduce new top-level directories or `*/v.mod` submodules without updating this map,
@@ -71,8 +71,8 @@ processes (`pgrep -a -x v || true`), wrapped in `flock` + `systemd-run`:
 
 ```bash
 ./vql/bin/test
-python3 vql/tools/audit_public_docs.py --root vql --summary
+v run vql/tools/audit_public_docs.vsh --root vql --summary
 node --test vql/.github/danger/dangerfile.test.mjs
 python3 vql/tools/verify_numpy.py
-python3 vql/benchmarks/run_benchmarks.py
+v run vql/benchmarks/run_benchmarks.vsh
 ```

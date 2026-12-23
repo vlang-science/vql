@@ -26,7 +26,7 @@ on identical circuits and warm-up procedures.
 ## Running
 
 ```bash
-python3 benchmarks/run_benchmarks.py
+v run benchmarks/run_benchmarks.vsh
 ```
 
 See [`RESULTS.md`](RESULTS.md) for the full measured v0.3.0 comparison tables.

@@ -37,6 +37,6 @@ This document defines the ownership, triage/review SLA, release cadence, and CI 
   runner quota.
 - **Gates:**
   - `Danger PR checks`: linked issue policy + fork-safe PR hygiene (`dangerfile.test.mjs`).
-  - `V Lint Gate`: `audit_public_docs.py --summary` (`missing_public_docs=0`), `v fmt -verify`,
+  - `V Lint Gate`: `audit_public_docs.vsh --summary` (`missing_public_docs=0`), `v fmt -verify`,
     `v check-md -hide-warnings`, `bash -n bin/test`.
   - `CI Gate`: Pure-V default tests + `--prod` build tests + Python `numpy` differential check.
