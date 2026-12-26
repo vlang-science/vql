@@ -70,32 +70,28 @@ pub fn lindblad_dephasing_op(num_qubits int, qubit int, gamma f64) !LindbladJump
 	}
 }
 
-@[direct_array_access]
+@[direct_array_access; noalloc]
 fn mat_mul_dim(a []complex.Complex, b []complex.Complex, dim int, mut out []complex.Complex) {
-	mut ap := unsafe { &complex.Complex(a.data) }
-	mut bp := unsafe { &complex.Complex(b.data) }
-	mut op := unsafe { &complex.Complex(out.data) }
 	for i in 0 .. dim {
 		row_off := i * dim
 		for j in 0 .. dim {
-			unsafe {
-				op[row_off + j] = complex.Complex{
-					re: 0.0
-					im: 0.0
-				}
+			out[row_off + j] = complex.Complex{
+				re: 0.0
+				im: 0.0
 			}
 		}
 		for k in 0 .. dim {
-			unsafe {
-				aik := ap[row_off + k]
-				if aik.re == 0.0 && aik.im == 0.0 {
-					continue
-				}
-				k_off := k * dim
-				for j in 0 .. dim {
-					bkj := bp[k_off + j]
-					op[row_off + j].re += aik.re * bkj.re - aik.im * bkj.im
-					op[row_off + j].im += aik.re * bkj.im + aik.im * bkj.re
+			aik := a[row_off + k]
+			if aik.re == 0.0 && aik.im == 0.0 {
+				continue
+			}
+			k_off := k * dim
+			for j in 0 .. dim {
+				bkj := b[k_off + j]
+				cur := out[row_off + j]
+				out[row_off + j] = complex.Complex{
+					re: cur.re + aik.re * bkj.re - aik.im * bkj.im
+					im: cur.im + aik.re * bkj.im + aik.im * bkj.re
 				}
 			}
 		}

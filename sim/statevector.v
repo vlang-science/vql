@@ -3,7 +3,11 @@ module sim
 import crypto.rand as crand
 import math
 import math.complex
+import simd
+import sync
 import vql.core
+
+const parallel_sv_threshold = 1 << 14 // 16384 amplitudes (14+ qubits)
 
 struct SimPrng {
 mut:
@@ -107,16 +111,66 @@ pub fn (sv StateVector) clone(cfg SimulationConfig) !StateVector {
 	}
 }
 
-// norm returns the Euclidean L2 norm `sqrt(sum_i |a_i|^2)` of the state vector.
 @[direct_array_access]
-pub fn (sv StateVector) norm() f64 {
-	mut sum_sq := 0.0
-	amps := sv.amplitudes
-	for i in 0 .. amps.len {
+fn sum_sq_simd(amps []complex.Complex) f64 {
+	mut acc := simd.splat_f64x4(0.0)
+	mut i := 0
+	for ; i + 4 <= amps.len; i += 4 {
+		re := simd.f64x4(amps[i].re, amps[i + 1].re, amps[i + 2].re, amps[i + 3].re)
+		im := simd.f64x4(amps[i].im, amps[i + 1].im, amps[i + 2].im, amps[i + 3].im)
+		acc = re.fma(re, im.fma(im, acc))
+	}
+	mut sum_sq := acc.sum()
+	for ; i < amps.len; i++ {
 		a := amps[i]
 		sum_sq += a.re * a.re + a.im * a.im
 	}
-	return math.sqrt(sum_sq)
+	return sum_sq
+}
+
+@[direct_array_access]
+fn scale_amps_simd(mut amps []complex.Complex, inv f64) {
+	v_inv := simd.splat_f64x4(inv)
+	mut i := 0
+	for ; i + 4 <= amps.len; i += 4 {
+		re := simd.f64x4(amps[i].re, amps[i + 1].re, amps[i + 2].re, amps[i + 3].re) * v_inv
+		im := simd.f64x4(amps[i].im, amps[i + 1].im, amps[i + 2].im, amps[i + 3].im) * v_inv
+		re_arr := re.to_array()
+		im_arr := im.to_array()
+		amps[i].re = re_arr[0]
+		amps[i].im = im_arr[0]
+		amps[i + 1].re = re_arr[1]
+		amps[i + 1].im = im_arr[1]
+		amps[i + 2].re = re_arr[2]
+		amps[i + 2].im = im_arr[2]
+		amps[i + 3].re = re_arr[3]
+		amps[i + 3].im = im_arr[3]
+	}
+	for ; i < amps.len; i++ {
+		amps[i].re *= inv
+		amps[i].im *= inv
+	}
+}
+
+@[direct_array_access]
+fn fill_probabilities_simd(amps []complex.Complex, mut probs []f64) {
+	mut i := 0
+	for ; i + 4 <= amps.len; i += 4 {
+		re := simd.f64x4(amps[i].re, amps[i + 1].re, amps[i + 2].re, amps[i + 3].re)
+		im := simd.f64x4(amps[i].im, amps[i + 1].im, amps[i + 2].im, amps[i + 3].im)
+		p := re.fma(re, im * im)
+		p.store_at(mut probs, i)
+	}
+	for ; i < amps.len; i++ {
+		a := amps[i]
+		probs[i] = a.re * a.re + a.im * a.im
+	}
+}
+
+// norm returns the Euclidean L2 norm `sqrt(sum_i |a_i|^2)` of the state vector.
+@[direct_array_access]
+pub fn (sv StateVector) norm() f64 {
+	return math.sqrt(sum_sq_simd(sv.amplitudes))
 }
 
 // normalize rescales amplitudes in place so the Euclidean norm equals 1.
@@ -126,21 +180,14 @@ pub fn (mut sv StateVector) normalize() ! {
 	if n == 0.0 {
 		return error('vql.sim: cannot normalize zero-norm state vector')
 	}
-	inv := 1.0 / n
-	for i in 0 .. sv.amplitudes.len {
-		sv.amplitudes[i].re *= inv
-		sv.amplitudes[i].im *= inv
-	}
+	scale_amps_simd(mut sv.amplitudes, 1.0 / n)
 }
 
 // probabilities returns the computational basis probability distribution `|a_i|^2` in little-endian index order.
 @[direct_array_access]
 pub fn (sv StateVector) probabilities() []f64 {
 	mut probs := []f64{len: sv.amplitudes.len}
-	for i in 0 .. sv.amplitudes.len {
-		a := sv.amplitudes[i]
-		probs[i] = a.re * a.re + a.im * a.im
-	}
+	fill_probabilities_simd(sv.amplitudes, mut probs)
 	return probs
 }
 
@@ -223,7 +270,7 @@ fn gate_to_stack_1q(g core.Gate) ![8]f64 {
 	}
 }
 
-@[inline]
+@[inline; noalloc]
 fn mul_2x2_stack(b [8]f64, a [8]f64) [8]f64 {
 	// Returns B * A where each 2x2 complex matrix is [u00r, u00i, u01r, u01i, u10r, u10i, u11r, u11i]
 	return [
@@ -239,10 +286,7 @@ fn mul_2x2_stack(b [8]f64, a [8]f64) [8]f64 {
 }
 
 @[direct_array_access]
-fn (mut sv StateVector) apply_1q_matrix(q int, m [8]f64) {
-	dim := sv.amplitudes.len
-	step := 1 << q
-	block := step << 1
+fn apply_1q_matrix_block(mut amps []complex.Complex, base int, step int, m [8]f64) {
 	u00r := m[0]
 	u00i := m[1]
 	u01r := m[2]
@@ -251,79 +295,145 @@ fn (mut sv StateVector) apply_1q_matrix(q int, m [8]f64) {
 	u10i := m[5]
 	u11r := m[6]
 	u11i := m[7]
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
-	if step == 1 {
-		for base := 0; base < dim; base += 2 {
-			unsafe {
-				a0r := amps[base].re
-				a0i := amps[base].im
-				a1r := amps[base + 1].re
-				a1i := amps[base + 1].im
-				amps[base].re = (u00r * a0r - u00i * a0i) + (u01r * a1r - u01i * a1i)
-				amps[base].im = (u00r * a0i + u00i * a0r) + (u01r * a1i + u01i * a1r)
-				amps[base + 1].re = (u10r * a0r - u10i * a0i) + (u11r * a1r - u11i * a1i)
-				amps[base + 1].im = (u10r * a0i + u10i * a0r) + (u11r * a1i + u11i * a1r)
+	if step >= 4 {
+		vu00r := simd.splat_f64x4(u00r)
+		vu00i := simd.splat_f64x4(u00i)
+		vnu00i := simd.splat_f64x4(-u00i)
+		vu01r := simd.splat_f64x4(u01r)
+		vu01i := simd.splat_f64x4(u01i)
+		vnu01i := simd.splat_f64x4(-u01i)
+		vu10r := simd.splat_f64x4(u10r)
+		vu10i := simd.splat_f64x4(u10i)
+		vnu10i := simd.splat_f64x4(-u10i)
+		vu11r := simd.splat_f64x4(u11r)
+		vu11i := simd.splat_f64x4(u11i)
+		vnu11i := simd.splat_f64x4(-u11i)
+		for offset := 0; offset < step; offset += 4 {
+			i0 := base + offset
+			i1 := i0 + step
+			a0r := simd.f64x4(amps[i0].re, amps[i0 + 1].re, amps[i0 + 2].re, amps[i0 + 3].re)
+			a0i := simd.f64x4(amps[i0].im, amps[i0 + 1].im, amps[i0 + 2].im, amps[i0 + 3].im)
+			a1r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
+			a1i := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
+
+			r0 := vu00r.mul_add(a0r, vnu00i * a0i) + vu01r.mul_add(a1r, vnu01i * a1i)
+			im0 := vu00r.mul_add(a0i, vu00i * a0r) + vu01r.mul_add(a1i, vu01i * a1r)
+			r1 := vu10r.mul_add(a0r, vnu10i * a0i) + vu11r.mul_add(a1r, vnu11i * a1i)
+			im1 := vu10r.mul_add(a0i, vu10i * a0r) + vu11r.mul_add(a1i, vu11i * a1r)
+
+			r0a := r0.to_array()
+			im0a := im0.to_array()
+			r1a := r1.to_array()
+			im1a := im1.to_array()
+			for lane in 0 .. 4 {
+				amps[i0 + lane].re = r0a[lane]
+				amps[i0 + lane].im = im0a[lane]
+				amps[i1 + lane].re = r1a[lane]
+				amps[i1 + lane].im = im1a[lane]
 			}
 		}
 		return
 	}
-	for base := 0; base < dim; base += block {
-		for offset in 0 .. step {
-			i0 := base + offset
-			i1 := i0 + step
-			unsafe {
-				a0r := amps[i0].re
-				a0i := amps[i0].im
-				a1r := amps[i1].re
-				a1i := amps[i1].im
-				amps[i0].re = (u00r * a0r - u00i * a0i) + (u01r * a1r - u01i * a1i)
-				amps[i0].im = (u00r * a0i + u00i * a0r) + (u01r * a1i + u01i * a1r)
-				amps[i1].re = (u10r * a0r - u10i * a0i) + (u11r * a1r - u11i * a1i)
-				amps[i1].im = (u10r * a0i + u10i * a0r) + (u11r * a1i + u11i * a1r)
-			}
-		}
+	if step == 2 {
+		vu00r := simd.splat_f64x2(u00r)
+		vu00i := simd.splat_f64x2(u00i)
+		vnu00i := simd.splat_f64x2(-u00i)
+		vu01r := simd.splat_f64x2(u01r)
+		vu01i := simd.splat_f64x2(u01i)
+		vnu01i := simd.splat_f64x2(-u01i)
+		vu10r := simd.splat_f64x2(u10r)
+		vu10i := simd.splat_f64x2(u10i)
+		vnu10i := simd.splat_f64x2(-u10i)
+		vu11r := simd.splat_f64x2(u11r)
+		vu11i := simd.splat_f64x2(u11i)
+		vnu11i := simd.splat_f64x2(-u11i)
+		i0 := base
+		i1 := base + 2
+		a0r := simd.f64x2(amps[i0].re, amps[i0 + 1].re)
+		a0i := simd.f64x2(amps[i0].im, amps[i0 + 1].im)
+		a1r := simd.f64x2(amps[i1].re, amps[i1 + 1].re)
+		a1i := simd.f64x2(amps[i1].im, amps[i1 + 1].im)
+
+		r0 := vu00r.mul_add(a0r, vnu00i * a0i) + vu01r.mul_add(a1r, vnu01i * a1i)
+		im0 := vu00r.mul_add(a0i, vu00i * a0r) + vu01r.mul_add(a1i, vu01i * a1r)
+		r1 := vu10r.mul_add(a0r, vnu10i * a0i) + vu11r.mul_add(a1r, vnu11i * a1i)
+		im1 := vu10r.mul_add(a0i, vu10i * a0r) + vu11r.mul_add(a1i, vu11i * a1r)
+
+		r0a := r0.to_array()
+		im0a := im0.to_array()
+		r1a := r1.to_array()
+		im1a := im1.to_array()
+		amps[i0].re = r0a[0]
+		amps[i0].im = im0a[0]
+		amps[i0 + 1].re = r0a[1]
+		amps[i0 + 1].im = im0a[1]
+		amps[i1].re = r1a[0]
+		amps[i1].im = im1a[0]
+		amps[i1 + 1].re = r1a[1]
+		amps[i1 + 1].im = im1a[1]
+		return
 	}
+	a0r := amps[base].re
+	a0i := amps[base].im
+	a1r := amps[base + 1].re
+	a1i := amps[base + 1].im
+	amps[base].re = (u00r * a0r - u00i * a0i) + (u01r * a1r - u01i * a1i)
+	amps[base].im = (u00r * a0i + u00i * a0r) + (u01r * a1i + u01i * a1r)
+	amps[base + 1].re = (u10r * a0r - u10i * a0i) + (u11r * a1r - u11i * a1i)
+	amps[base + 1].im = (u10r * a0i + u10i * a0r) + (u11r * a1i + u11i * a1r)
 }
 
 @[direct_array_access]
+fn (mut sv StateVector) apply_1q_matrix(q int, m [8]f64) {
+	dim := sv.amplitudes.len
+	step := 1 << q
+	block := step << 1
+	num_blocks := dim / block
+	if dim >= parallel_sv_threshold && num_blocks >= 4 {
+		mut amps_ref := &sv.amplitudes
+		sync.parallel_for(0, num_blocks, fn [mut amps_ref, block, step, m] (b int) {
+			apply_1q_matrix_block(mut amps_ref, b * block, step, m)
+		})
+		return
+	}
+	for base := 0; base < dim; base += block {
+		apply_1q_matrix_block(mut sv.amplitudes, base, step, m)
+	}
+}
+
+@[direct_array_access; noalloc]
 fn (mut sv StateVector) apply_1q_x(q int) {
 	dim := sv.amplitudes.len
 	step := 1 << q
 	block := step << 1
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for base := 0; base < dim; base += block {
 		for offset in 0 .. step {
 			i0 := base + offset
 			i1 := i0 + step
-			unsafe {
-				tmp := amps[i0]
-				amps[i0] = amps[i1]
-				amps[i1] = tmp
-			}
+			tmp := sv.amplitudes[i0]
+			sv.amplitudes[i0] = sv.amplitudes[i1]
+			sv.amplitudes[i1] = tmp
 		}
 	}
 }
 
-@[direct_array_access]
+@[direct_array_access; noalloc]
 fn (mut sv StateVector) apply_1q_y(q int) {
 	dim := sv.amplitudes.len
 	step := 1 << q
 	block := step << 1
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for base := 0; base < dim; base += block {
 		for offset in 0 .. step {
 			i0 := base + offset
 			i1 := i0 + step
-			unsafe {
-				a0r := amps[i0].re
-				a0i := amps[i0].im
-				a1r := amps[i1].re
-				a1i := amps[i1].im
-				amps[i0].re = a1i
-				amps[i0].im = -a1r
-				amps[i1].re = -a0i
-				amps[i1].im = a0r
-			}
+			a0r := sv.amplitudes[i0].re
+			a0i := sv.amplitudes[i0].im
+			a1r := sv.amplitudes[i1].re
+			a1i := sv.amplitudes[i1].im
+			sv.amplitudes[i0].re = a1i
+			sv.amplitudes[i0].im = -a1r
+			sv.amplitudes[i1].re = -a0i
+			sv.amplitudes[i1].im = a0r
 		}
 	}
 }
@@ -333,15 +443,72 @@ fn (mut sv StateVector) apply_1q_z(q int) {
 	dim := sv.amplitudes.len
 	step := 1 << q
 	block := step << 1
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
+	if step >= 4 {
+		for base := 0; base < dim; base += block {
+			for offset := 0; offset < step; offset += 4 {
+				i1 := base + offset + step
+				re := simd.f64x4(sv.amplitudes[i1].re, sv.amplitudes[i1 + 1].re,
+					sv.amplitudes[i1 + 2].re, sv.amplitudes[i1 + 3].re).neg()
+				im := simd.f64x4(sv.amplitudes[i1].im, sv.amplitudes[i1 + 1].im,
+					sv.amplitudes[i1 + 2].im, sv.amplitudes[i1 + 3].im).neg()
+				rea := re.to_array()
+				ima := im.to_array()
+				for lane in 0 .. 4 {
+					sv.amplitudes[i1 + lane].re = rea[lane]
+					sv.amplitudes[i1 + lane].im = ima[lane]
+				}
+			}
+		}
+		return
+	}
 	for base := 0; base < dim; base += block {
 		for offset in 0 .. step {
 			i1 := base + offset + step
-			unsafe {
-				amps[i1].re = -amps[i1].re
-				amps[i1].im = -amps[i1].im
+			sv.amplitudes[i1].re = -sv.amplitudes[i1].re
+			sv.amplitudes[i1].im = -sv.amplitudes[i1].im
+		}
+	}
+}
+
+@[direct_array_access]
+fn apply_1q_h_block(mut amps []complex.Complex, base int, step int, inv_sqrt2 f64) {
+	if step >= 4 {
+		v_inv := simd.splat_f64x4(inv_sqrt2)
+		for offset := 0; offset < step; offset += 4 {
+			i0 := base + offset
+			i1 := i0 + step
+			a0r := simd.f64x4(amps[i0].re, amps[i0 + 1].re, amps[i0 + 2].re, amps[i0 + 3].re)
+			a0i := simd.f64x4(amps[i0].im, amps[i0 + 1].im, amps[i0 + 2].im, amps[i0 + 3].im)
+			a1r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
+			a1i := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
+			r0 := (a0r + a1r) * v_inv
+			im0 := (a0i + a1i) * v_inv
+			r1 := (a0r - a1r) * v_inv
+			im1 := (a0i - a1i) * v_inv
+			r0a := r0.to_array()
+			im0a := im0.to_array()
+			r1a := r1.to_array()
+			im1a := im1.to_array()
+			for lane in 0 .. 4 {
+				amps[i0 + lane].re = r0a[lane]
+				amps[i0 + lane].im = im0a[lane]
+				amps[i1 + lane].re = r1a[lane]
+				amps[i1 + lane].im = im1a[lane]
 			}
 		}
+		return
+	}
+	for offset in 0 .. step {
+		i0 := base + offset
+		i1 := i0 + step
+		a0r := amps[i0].re
+		a0i := amps[i0].im
+		a1r := amps[i1].re
+		a1i := amps[i1].im
+		amps[i0].re = inv_sqrt2 * (a0r + a1r)
+		amps[i0].im = inv_sqrt2 * (a0i + a1i)
+		amps[i1].re = inv_sqrt2 * (a0r - a1r)
+		amps[i1].im = inv_sqrt2 * (a0i - a1i)
 	}
 }
 
@@ -351,41 +518,62 @@ fn (mut sv StateVector) apply_1q_h(q int) {
 	step := 1 << q
 	block := step << 1
 	inv_sqrt2 := 1.0 / math.sqrt2
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
+	num_blocks := dim / block
+	if dim >= parallel_sv_threshold && num_blocks >= 4 {
+		mut amps_ref := &sv.amplitudes
+		sync.parallel_for(0, num_blocks, fn [mut amps_ref, block, step, inv_sqrt2] (b int) {
+			apply_1q_h_block(mut amps_ref, b * block, step, inv_sqrt2)
+		})
+		return
+	}
+	for base := 0; base < dim; base += block {
+		apply_1q_h_block(mut sv.amplitudes, base, step, inv_sqrt2)
+	}
+}
+
+@[direct_array_access; noalloc]
+fn (mut sv StateVector) apply_1q_s(q int, sign f64) {
+	dim := sv.amplitudes.len
+	step := 1 << q
+	block := step << 1
 	for base := 0; base < dim; base += block {
 		for offset in 0 .. step {
-			i0 := base + offset
-			i1 := i0 + step
-			unsafe {
-				a0r := amps[i0].re
-				a0i := amps[i0].im
-				a1r := amps[i1].re
-				a1i := amps[i1].im
-				amps[i0].re = inv_sqrt2 * (a0r + a1r)
-				amps[i0].im = inv_sqrt2 * (a0i + a1i)
-				amps[i1].re = inv_sqrt2 * (a0r - a1r)
-				amps[i1].im = inv_sqrt2 * (a0i - a1i)
-			}
+			i1 := base + offset + step
+			r := sv.amplitudes[i1].re
+			im := sv.amplitudes[i1].im
+			sv.amplitudes[i1].re = -sign * im
+			sv.amplitudes[i1].im = sign * r
 		}
 	}
 }
 
 @[direct_array_access]
-fn (mut sv StateVector) apply_1q_s(q int, sign f64) {
-	dim := sv.amplitudes.len
-	step := 1 << q
-	block := step << 1
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
-	for base := 0; base < dim; base += block {
-		for offset in 0 .. step {
+fn apply_1q_phase_block(mut amps []complex.Complex, base int, step int, co f64, si f64) {
+	if step >= 4 {
+		v_co := simd.splat_f64x4(co)
+		v_si := simd.splat_f64x4(si)
+		v_nsi := simd.splat_f64x4(-si)
+		for offset := 0; offset < step; offset += 4 {
 			i1 := base + offset + step
-			unsafe {
-				r := amps[i1].re
-				im := amps[i1].im
-				amps[i1].re = -sign * im
-				amps[i1].im = sign * r
+			r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
+			im := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
+			nr := v_co.mul_add(r, v_nsi * im)
+			nim := v_co.mul_add(im, v_si * r)
+			nra := nr.to_array()
+			nima := nim.to_array()
+			for lane in 0 .. 4 {
+				amps[i1 + lane].re = nra[lane]
+				amps[i1 + lane].im = nima[lane]
 			}
 		}
+		return
+	}
+	for offset in 0 .. step {
+		i1 := base + offset + step
+		r := amps[i1].re
+		im := amps[i1].im
+		amps[i1].re = co * r - si * im
+		amps[i1].im = co * im + si * r
 	}
 }
 
@@ -394,17 +582,60 @@ fn (mut sv StateVector) apply_1q_phase(q int, co f64, si f64) {
 	dim := sv.amplitudes.len
 	step := 1 << q
 	block := step << 1
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
+	num_blocks := dim / block
+	if dim >= parallel_sv_threshold && num_blocks >= 4 {
+		mut amps_ref := &sv.amplitudes
+		sync.parallel_for(0, num_blocks, fn [mut amps_ref, block, step, co, si] (b int) {
+			apply_1q_phase_block(mut amps_ref, b * block, step, co, si)
+		})
+		return
+	}
 	for base := 0; base < dim; base += block {
-		for offset in 0 .. step {
-			i1 := base + offset + step
-			unsafe {
-				r := amps[i1].re
-				im := amps[i1].im
-				amps[i1].re = co * r - si * im
-				amps[i1].im = co * im + si * r
+		apply_1q_phase_block(mut sv.amplitudes, base, step, co, si)
+	}
+}
+
+@[direct_array_access]
+fn apply_1q_rx_block(mut amps []complex.Complex, base int, step int, co f64, si f64) {
+	if step >= 4 {
+		v_co := simd.splat_f64x4(co)
+		v_si := simd.splat_f64x4(si)
+		v_nsi := simd.splat_f64x4(-si)
+		for offset := 0; offset < step; offset += 4 {
+			i0 := base + offset
+			i1 := i0 + step
+			a0r := simd.f64x4(amps[i0].re, amps[i0 + 1].re, amps[i0 + 2].re, amps[i0 + 3].re)
+			a0i := simd.f64x4(amps[i0].im, amps[i0 + 1].im, amps[i0 + 2].im, amps[i0 + 3].im)
+			a1r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
+			a1i := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
+			r0 := v_co.mul_add(a0r, v_si * a1i)
+			im0 := v_co.mul_add(a0i, v_nsi * a1r)
+			r1 := v_co.mul_add(a1r, v_si * a0i)
+			im1 := v_co.mul_add(a1i, v_nsi * a0r)
+			r0a := r0.to_array()
+			im0a := im0.to_array()
+			r1a := r1.to_array()
+			im1a := im1.to_array()
+			for lane in 0 .. 4 {
+				amps[i0 + lane].re = r0a[lane]
+				amps[i0 + lane].im = im0a[lane]
+				amps[i1 + lane].re = r1a[lane]
+				amps[i1 + lane].im = im1a[lane]
 			}
 		}
+		return
+	}
+	for offset in 0 .. step {
+		i0 := base + offset
+		i1 := i0 + step
+		a0r := amps[i0].re
+		a0i := amps[i0].im
+		a1r := amps[i1].re
+		a1i := amps[i1].im
+		amps[i0].re = co * a0r + si * a1i
+		amps[i0].im = co * a0i - si * a1r
+		amps[i1].re = co * a1r + si * a0i
+		amps[i1].im = co * a1i - si * a0r
 	}
 }
 
@@ -413,22 +644,60 @@ fn (mut sv StateVector) apply_1q_rx(q int, co f64, si f64) {
 	dim := sv.amplitudes.len
 	step := 1 << q
 	block := step << 1
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
+	num_blocks := dim / block
+	if dim >= parallel_sv_threshold && num_blocks >= 4 {
+		mut amps_ref := &sv.amplitudes
+		sync.parallel_for(0, num_blocks, fn [mut amps_ref, block, step, co, si] (b int) {
+			apply_1q_rx_block(mut amps_ref, b * block, step, co, si)
+		})
+		return
+	}
 	for base := 0; base < dim; base += block {
-		for offset in 0 .. step {
+		apply_1q_rx_block(mut sv.amplitudes, base, step, co, si)
+	}
+}
+
+@[direct_array_access]
+fn apply_1q_ry_block(mut amps []complex.Complex, base int, step int, co f64, si f64) {
+	if step >= 4 {
+		v_co := simd.splat_f64x4(co)
+		v_si := simd.splat_f64x4(si)
+		v_nsi := simd.splat_f64x4(-si)
+		for offset := 0; offset < step; offset += 4 {
 			i0 := base + offset
 			i1 := i0 + step
-			unsafe {
-				a0r := amps[i0].re
-				a0i := amps[i0].im
-				a1r := amps[i1].re
-				a1i := amps[i1].im
-				amps[i0].re = co * a0r + si * a1i
-				amps[i0].im = co * a0i - si * a1r
-				amps[i1].re = co * a1r + si * a0i
-				amps[i1].im = co * a1i - si * a0r
+			a0r := simd.f64x4(amps[i0].re, amps[i0 + 1].re, amps[i0 + 2].re, amps[i0 + 3].re)
+			a0i := simd.f64x4(amps[i0].im, amps[i0 + 1].im, amps[i0 + 2].im, amps[i0 + 3].im)
+			a1r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
+			a1i := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
+			r0 := v_co.mul_add(a0r, v_nsi * a1r)
+			im0 := v_co.mul_add(a0i, v_nsi * a1i)
+			r1 := v_si.mul_add(a0r, v_co * a1r)
+			im1 := v_si.mul_add(a0i, v_co * a1i)
+			r0a := r0.to_array()
+			im0a := im0.to_array()
+			r1a := r1.to_array()
+			im1a := im1.to_array()
+			for lane in 0 .. 4 {
+				amps[i0 + lane].re = r0a[lane]
+				amps[i0 + lane].im = im0a[lane]
+				amps[i1 + lane].re = r1a[lane]
+				amps[i1 + lane].im = im1a[lane]
 			}
 		}
+		return
+	}
+	for offset in 0 .. step {
+		i0 := base + offset
+		i1 := i0 + step
+		a0r := amps[i0].re
+		a0i := amps[i0].im
+		a1r := amps[i1].re
+		a1i := amps[i1].im
+		amps[i0].re = co * a0r - si * a1r
+		amps[i0].im = co * a0i - si * a1i
+		amps[i1].re = si * a0r + co * a1r
+		amps[i1].im = si * a0i + co * a1i
 	}
 }
 
@@ -437,22 +706,60 @@ fn (mut sv StateVector) apply_1q_ry(q int, co f64, si f64) {
 	dim := sv.amplitudes.len
 	step := 1 << q
 	block := step << 1
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
+	num_blocks := dim / block
+	if dim >= parallel_sv_threshold && num_blocks >= 4 {
+		mut amps_ref := &sv.amplitudes
+		sync.parallel_for(0, num_blocks, fn [mut amps_ref, block, step, co, si] (b int) {
+			apply_1q_ry_block(mut amps_ref, b * block, step, co, si)
+		})
+		return
+	}
 	for base := 0; base < dim; base += block {
-		for offset in 0 .. step {
+		apply_1q_ry_block(mut sv.amplitudes, base, step, co, si)
+	}
+}
+
+@[direct_array_access]
+fn apply_1q_rz_block(mut amps []complex.Complex, base int, step int, co f64, si f64) {
+	if step >= 4 {
+		v_co := simd.splat_f64x4(co)
+		v_si := simd.splat_f64x4(si)
+		v_nsi := simd.splat_f64x4(-si)
+		for offset := 0; offset < step; offset += 4 {
 			i0 := base + offset
 			i1 := i0 + step
-			unsafe {
-				a0r := amps[i0].re
-				a0i := amps[i0].im
-				a1r := amps[i1].re
-				a1i := amps[i1].im
-				amps[i0].re = co * a0r - si * a1r
-				amps[i0].im = co * a0i - si * a1i
-				amps[i1].re = si * a0r + co * a1r
-				amps[i1].im = si * a0i + co * a1i
+			a0r := simd.f64x4(amps[i0].re, amps[i0 + 1].re, amps[i0 + 2].re, amps[i0 + 3].re)
+			a0i := simd.f64x4(amps[i0].im, amps[i0 + 1].im, amps[i0 + 2].im, amps[i0 + 3].im)
+			a1r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
+			a1i := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
+			r0 := v_co.mul_add(a0r, v_si * a0i)
+			im0 := v_co.mul_add(a0i, v_nsi * a0r)
+			r1 := v_co.mul_add(a1r, v_nsi * a1i)
+			im1 := v_co.mul_add(a1i, v_si * a1r)
+			r0a := r0.to_array()
+			im0a := im0.to_array()
+			r1a := r1.to_array()
+			im1a := im1.to_array()
+			for lane in 0 .. 4 {
+				amps[i0 + lane].re = r0a[lane]
+				amps[i0 + lane].im = im0a[lane]
+				amps[i1 + lane].re = r1a[lane]
+				amps[i1 + lane].im = im1a[lane]
 			}
 		}
+		return
+	}
+	for offset in 0 .. step {
+		i0 := base + offset
+		i1 := i0 + step
+		a0r := amps[i0].re
+		a0i := amps[i0].im
+		a1r := amps[i1].re
+		a1i := amps[i1].im
+		amps[i0].re = co * a0r + si * a0i
+		amps[i0].im = co * a0i - si * a0r
+		amps[i1].re = co * a1r - si * a1i
+		amps[i1].im = co * a1i + si * a1r
 	}
 }
 
@@ -461,22 +768,16 @@ fn (mut sv StateVector) apply_1q_rz(q int, co f64, si f64) {
 	dim := sv.amplitudes.len
 	step := 1 << q
 	block := step << 1
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
+	num_blocks := dim / block
+	if dim >= parallel_sv_threshold && num_blocks >= 4 {
+		mut amps_ref := &sv.amplitudes
+		sync.parallel_for(0, num_blocks, fn [mut amps_ref, block, step, co, si] (b int) {
+			apply_1q_rz_block(mut amps_ref, b * block, step, co, si)
+		})
+		return
+	}
 	for base := 0; base < dim; base += block {
-		for offset in 0 .. step {
-			i0 := base + offset
-			i1 := i0 + step
-			unsafe {
-				a0r := amps[i0].re
-				a0i := amps[i0].im
-				a1r := amps[i1].re
-				a1i := amps[i1].im
-				amps[i0].re = co * a0r + si * a0i
-				amps[i0].im = co * a0i - si * a0r
-				amps[i1].re = co * a1r - si * a1i
-				amps[i1].im = co * a1i + si * a1r
-			}
-		}
+		apply_1q_rz_block(mut sv.amplitudes, base, step, co, si)
 	}
 }
 
@@ -546,7 +847,7 @@ fn (mut sv StateVector) apply_1q_fast(g core.Gate) ! {
 	}
 }
 
-@[direct_array_access]
+@[direct_array_access; noalloc]
 fn (mut sv StateVector) apply_2q_cx(ctrl int, tgt int) {
 	dim := sv.amplitudes.len
 	q_lo := if ctrl < tgt { ctrl } else { tgt }
@@ -557,24 +858,21 @@ fn (mut sv StateVector) apply_2q_cx(ctrl int, tgt int) {
 	block_hi := step_hi << 1
 	ctrl_mask := 1 << ctrl
 	tgt_mask := 1 << tgt
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for hi_base := 0; hi_base < dim; hi_base += block_hi {
 		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
 			base := hi_base + mid_base + ctrl_mask
 			for lo_off in 0 .. step_lo {
 				i0 := base + lo_off
 				i1 := i0 + tgt_mask
-				unsafe {
-					tmp := amps[i0]
-					amps[i0] = amps[i1]
-					amps[i1] = tmp
-				}
+				tmp := sv.amplitudes[i0]
+				sv.amplitudes[i0] = sv.amplitudes[i1]
+				sv.amplitudes[i1] = tmp
 			}
 		}
 	}
 }
 
-@[direct_array_access]
+@[direct_array_access; noalloc]
 fn (mut sv StateVector) apply_2q_cy(ctrl int, tgt int) {
 	dim := sv.amplitudes.len
 	q_lo := if ctrl < tgt { ctrl } else { tgt }
@@ -585,29 +883,26 @@ fn (mut sv StateVector) apply_2q_cy(ctrl int, tgt int) {
 	block_hi := step_hi << 1
 	ctrl_mask := 1 << ctrl
 	tgt_mask := 1 << tgt
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for hi_base := 0; hi_base < dim; hi_base += block_hi {
 		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
 			base := hi_base + mid_base + ctrl_mask
 			for lo_off in 0 .. step_lo {
 				i0 := base + lo_off
 				i1 := i0 + tgt_mask
-				unsafe {
-					a0r := amps[i0].re
-					a0i := amps[i0].im
-					a1r := amps[i1].re
-					a1i := amps[i1].im
-					amps[i0].re = a1i
-					amps[i0].im = -a1r
-					amps[i1].re = -a0i
-					amps[i1].im = a0r
-				}
+				a0r := sv.amplitudes[i0].re
+				a0i := sv.amplitudes[i0].im
+				a1r := sv.amplitudes[i1].re
+				a1i := sv.amplitudes[i1].im
+				sv.amplitudes[i0].re = a1i
+				sv.amplitudes[i0].im = -a1r
+				sv.amplitudes[i1].re = -a0i
+				sv.amplitudes[i1].im = a0r
 			}
 		}
 	}
 }
 
-@[direct_array_access]
+@[direct_array_access; noalloc]
 fn (mut sv StateVector) apply_2q_cz(q0 int, q1 int) {
 	dim := sv.amplitudes.len
 	q_lo := if q0 < q1 { q0 } else { q1 }
@@ -617,22 +912,19 @@ fn (mut sv StateVector) apply_2q_cz(q0 int, q1 int) {
 	step_hi := 1 << q_hi
 	block_hi := step_hi << 1
 	both_mask := step_lo + step_hi
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for hi_base := 0; hi_base < dim; hi_base += block_hi {
 		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
 			base := hi_base + mid_base + both_mask
 			for lo_off in 0 .. step_lo {
 				i11 := base + lo_off
-				unsafe {
-					amps[i11].re = -amps[i11].re
-					amps[i11].im = -amps[i11].im
-				}
+				sv.amplitudes[i11].re = -sv.amplitudes[i11].re
+				sv.amplitudes[i11].im = -sv.amplitudes[i11].im
 			}
 		}
 	}
 }
 
-@[direct_array_access]
+@[direct_array_access; noalloc]
 fn (mut sv StateVector) apply_2q_swap(q0 int, q1 int) {
 	dim := sv.amplitudes.len
 	q_lo := if q0 < q1 { q0 } else { q1 }
@@ -641,18 +933,15 @@ fn (mut sv StateVector) apply_2q_swap(q0 int, q1 int) {
 	block_lo := step_lo << 1
 	step_hi := 1 << q_hi
 	block_hi := step_hi << 1
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for hi_base := 0; hi_base < dim; hi_base += block_hi {
 		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
 			base := hi_base + mid_base
 			for lo_off in 0 .. step_lo {
 				i_lo := base + lo_off + step_lo
 				i_hi := base + lo_off + step_hi
-				unsafe {
-					tmp := amps[i_lo]
-					amps[i_lo] = amps[i_hi]
-					amps[i_hi] = tmp
-				}
+				tmp := sv.amplitudes[i_lo]
+				sv.amplitudes[i_lo] = sv.amplitudes[i_hi]
+				sv.amplitudes[i_hi] = tmp
 			}
 		}
 	}
@@ -672,23 +961,20 @@ fn (mut sv StateVector) apply_2q_crx(ctrl int, tgt int, theta f64) {
 	half := theta * 0.5
 	co := math.cos(half)
 	si := math.sin(half)
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for hi_base := 0; hi_base < dim; hi_base += block_hi {
 		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
 			base := hi_base + mid_base + ctrl_mask
 			for lo_off in 0 .. step_lo {
 				i0 := base + lo_off
 				i1 := i0 + tgt_mask
-				unsafe {
-					a0r := amps[i0].re
-					a0i := amps[i0].im
-					a1r := amps[i1].re
-					a1i := amps[i1].im
-					amps[i0].re = co * a0r + si * a1i
-					amps[i0].im = co * a0i - si * a1r
-					amps[i1].re = co * a1r + si * a0i
-					amps[i1].im = co * a1i - si * a0r
-				}
+				a0r := sv.amplitudes[i0].re
+				a0i := sv.amplitudes[i0].im
+				a1r := sv.amplitudes[i1].re
+				a1i := sv.amplitudes[i1].im
+				sv.amplitudes[i0].re = co * a0r + si * a1i
+				sv.amplitudes[i0].im = co * a0i - si * a1r
+				sv.amplitudes[i1].re = co * a1r + si * a0i
+				sv.amplitudes[i1].im = co * a1i - si * a0r
 			}
 		}
 	}
@@ -708,23 +994,20 @@ fn (mut sv StateVector) apply_2q_cry(ctrl int, tgt int, theta f64) {
 	half := theta * 0.5
 	co := math.cos(half)
 	si := math.sin(half)
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for hi_base := 0; hi_base < dim; hi_base += block_hi {
 		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
 			base := hi_base + mid_base + ctrl_mask
 			for lo_off in 0 .. step_lo {
 				i0 := base + lo_off
 				i1 := i0 + tgt_mask
-				unsafe {
-					a0r := amps[i0].re
-					a0i := amps[i0].im
-					a1r := amps[i1].re
-					a1i := amps[i1].im
-					amps[i0].re = co * a0r - si * a1r
-					amps[i0].im = co * a0i - si * a1i
-					amps[i1].re = si * a0r + co * a1r
-					amps[i1].im = si * a0i + co * a1i
-				}
+				a0r := sv.amplitudes[i0].re
+				a0i := sv.amplitudes[i0].im
+				a1r := sv.amplitudes[i1].re
+				a1i := sv.amplitudes[i1].im
+				sv.amplitudes[i0].re = co * a0r - si * a1r
+				sv.amplitudes[i0].im = co * a0i - si * a1i
+				sv.amplitudes[i1].re = si * a0r + co * a1r
+				sv.amplitudes[i1].im = si * a0i + co * a1i
 			}
 		}
 	}
@@ -744,29 +1027,26 @@ fn (mut sv StateVector) apply_2q_crz(ctrl int, tgt int, theta f64) {
 	half := theta * 0.5
 	co := math.cos(half)
 	si := math.sin(half)
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for hi_base := 0; hi_base < dim; hi_base += block_hi {
 		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
 			base := hi_base + mid_base + ctrl_mask
 			for lo_off in 0 .. step_lo {
 				i0 := base + lo_off
 				i1 := i0 + tgt_mask
-				unsafe {
-					a0r := amps[i0].re
-					a0i := amps[i0].im
-					a1r := amps[i1].re
-					a1i := amps[i1].im
-					amps[i0].re = co * a0r + si * a0i
-					amps[i0].im = co * a0i - si * a0r
-					amps[i1].re = co * a1r - si * a1i
-					amps[i1].im = co * a1i + si * a1r
-				}
+				a0r := sv.amplitudes[i0].re
+				a0i := sv.amplitudes[i0].im
+				a1r := sv.amplitudes[i1].re
+				a1i := sv.amplitudes[i1].im
+				sv.amplitudes[i0].re = co * a0r + si * a0i
+				sv.amplitudes[i0].im = co * a0i - si * a0r
+				sv.amplitudes[i1].re = co * a1r - si * a1i
+				sv.amplitudes[i1].im = co * a1i + si * a1r
 			}
 		}
 	}
 }
 
-@[direct_array_access]
+@[direct_array_access; noalloc]
 fn (mut sv StateVector) apply_3q_ccx(c0 int, c1 int, tgt int) {
 	dim := sv.amplitudes.len
 	mut q0 := c0
@@ -789,7 +1069,6 @@ fn (mut sv StateVector) apply_3q_ccx(c0 int, c1 int, tgt int) {
 	b2 := s2 << 1
 	ctrl_mask := (1 << c0) | (1 << c1)
 	tgt_mask := 1 << tgt
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for h3 := 0; h3 < dim; h3 += b2 {
 		for h2 := 0; h2 < s2; h2 += b1 {
 			for h1 := 0; h1 < s1; h1 += b0 {
@@ -797,11 +1076,9 @@ fn (mut sv StateVector) apply_3q_ccx(c0 int, c1 int, tgt int) {
 				for h0 in 0 .. s0 {
 					i0 := base + h0
 					i1 := i0 + tgt_mask
-					unsafe {
-						tmp := amps[i0]
-						amps[i0] = amps[i1]
-						amps[i1] = tmp
-					}
+					tmp := sv.amplitudes[i0]
+					sv.amplitudes[i0] = sv.amplitudes[i1]
+					sv.amplitudes[i1] = tmp
 				}
 			}
 		}
@@ -878,14 +1155,11 @@ pub fn (mut sv StateVector) measure_qubit(qubit int) !int {
 	block := step << 1
 	dim := sv.amplitudes.len
 	mut p1 := 0.0
-	mut amps := unsafe { &complex.Complex(sv.amplitudes.data) }
 	for base := 0; base < dim; base += block {
 		for offset in 0 .. step {
 			i1 := base + offset + step
-			unsafe {
-				a := amps[i1]
-				p1 += a.re * a.re + a.im * a.im
-			}
+			a := sv.amplitudes[i1]
+			p1 += a.re * a.re + a.im * a.im
 		}
 	}
 	r := sv.prng.next_f64()
@@ -896,18 +1170,16 @@ pub fn (mut sv StateVector) measure_qubit(qubit int) !int {
 		for offset in 0 .. step {
 			i0 := base + offset
 			i1 := i0 + step
-			unsafe {
-				if outcome == 0 {
-					amps[i0].re *= inv_norm
-					amps[i0].im *= inv_norm
-					amps[i1].re = 0.0
-					amps[i1].im = 0.0
-				} else {
-					amps[i0].re = 0.0
-					amps[i0].im = 0.0
-					amps[i1].re *= inv_norm
-					amps[i1].im *= inv_norm
-				}
+			if outcome == 0 {
+				sv.amplitudes[i0].re *= inv_norm
+				sv.amplitudes[i0].im *= inv_norm
+				sv.amplitudes[i1].re = 0.0
+				sv.amplitudes[i1].im = 0.0
+			} else {
+				sv.amplitudes[i0].re = 0.0
+				sv.amplitudes[i0].im = 0.0
+				sv.amplitudes[i1].re *= inv_norm
+				sv.amplitudes[i1].im *= inv_norm
 			}
 		}
 	}
