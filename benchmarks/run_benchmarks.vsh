@@ -1,8 +1,8 @@
 #!/usr/bin/env -S v run
 
 // Reproducible benchmark runner comparing VQL (-prod AVX2/FMA) against NumPy and C11 baselines.
+import json2
 import os
-import x.json2
 
 const py_numpy_bench = r'
 import json, math, os, platform, sys, time
