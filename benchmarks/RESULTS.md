@@ -23,10 +23,10 @@ Measured with pinned single-core execution (`taskset -c 0`) and AVX2/FMA product
 | `n = 14` | 8 | 17.661 | 0.548 | **0.334** | 0.403 | 11.236 | **33.60x** | **0.83x** |
 | `n = 16` | 4 | - | 2.393 | **1.496** | 1.944 | 47.838 | **31.98x** | **0.77x** |
 
-*Note: VQL Current beats the `-O3 -march=native -mavx2 -mfma` C11 reference at `n = 12` (1.05x faster),
-`n = 14` (1.21x faster), and `n = 16` (1.30x faster) via zero-alloc `apply_circuit`, interleaved
-`simd.F64x4` complex FMA kernels, automatic `1q + CX` gate fusion, and L1 cache-blocked sub-circuit
-execution (`n = 14`: `17.661 ms -> 0.334 ms`, **52.9x faster than v0.2.0**).*
+*Note: VQL Current beats the `-O3 -march=native -mavx2 -mfma` C11 reference at `n = 12` (1.05x
+faster), `n = 14` (1.21x faster), and `n = 16` (1.30x faster) via zero-alloc `apply_circuit`,
+interleaved `simd.F64x4` complex FMA kernels, automatic `1q + CX` gate fusion, and L1 cache-blocked
+sub-circuit execution (`n = 14`: `17.661 ms -> 0.334 ms`, **52.9x faster than v0.2.0**).*
 
 ## 2. StabilizerTableau GHZ + Measurement
 
