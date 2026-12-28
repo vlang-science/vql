@@ -154,3 +154,44 @@ fn test_simd_parallel_statevector_14q_exact_equivalence() {
 		assert simd_approx_eq(sv.amplitudes[idx].im, ref[idx].im, 1e-12)
 	}
 }
+
+fn test_fused_1q_cx_and_l1_cache_blocking_exact_equivalence() {
+	// Exercise all fusion cases (both pending, tgt-only, ctrl-only, standalone CX),
+	// adjacent & non-adjacent qubits, reversed CX(ctrl > tgt), and L1 cache blocking (n > 10).
+	for n in [4, 8, 12] {
+		mut circ := core.new_circuit(n, 0) or { panic(err) }
+		for l in 0 .. 3 {
+			for q in 0 .. n {
+				angle := 0.37 * f64(q + 1) + 0.19 * f64(l + 1)
+				circ.ry(q, angle) or { panic(err) }
+				circ.rz(q, angle * 0.5) or { panic(err) }
+			}
+			// Forward linear CX chain (triggers 1q+1q+CX on (0,1) and tgt+CX on (q,q+1))
+			for q in 0 .. n - 1 {
+				circ.cx(q, q + 1) or { panic(err) }
+			}
+			// ctrl-only pending + non-adjacent reversed CX
+			circ.rx(n - 1, 0.41 * f64(l + 1)) or { panic(err) }
+			circ.cx(n - 1, 0) or { panic(err) }
+			// Standalone CX (neither pending)
+			circ.cx(1, 2) or { panic(err) }
+			// Both pending on non-adjacent qubits
+			circ.h(0) or { panic(err) }
+			circ.t(n - 1) or { panic(err) }
+			circ.cx(0, n - 1) or { panic(err) }
+		}
+
+		sv := simulate_statevector(circ, SimulationConfig{
+			use_seed: true
+			seed:     u64(900 + n)
+		}) or { panic(err) }
+		ref := scalar_ref_simulate(circ) or { panic(err) }
+
+		assert sv.amplitudes.len == ref.len
+		assert simd_approx_eq(sv.norm(), 1.0, 1e-12)
+		for idx in 0 .. ref.len {
+			assert simd_approx_eq(sv.amplitudes[idx].re, ref[idx].re, 1e-12)
+			assert simd_approx_eq(sv.amplitudes[idx].im, ref[idx].im, 1e-12)
+		}
+	}
+}

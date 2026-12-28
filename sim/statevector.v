@@ -7,7 +7,7 @@ import simd
 import sync
 import vql.core
 
-const parallel_sv_threshold = 1 << 14 // 16384 amplitudes (14+ qubits)
+const parallel_sv_threshold = 1 << 18 // 262144 amplitudes (18+ qubits, 4 MiB)
 
 struct SimPrng {
 mut:
@@ -70,7 +70,7 @@ pub fn new_statevector(num_qubits int, cfg SimulationConfig) !StateVector {
 	}
 	check_statevector_admission(num_qubits, cfg)!
 	dim := int(i64(1) << u64(num_qubits))
-	mut amps := []complex.Complex{len: dim, init: complex.complex(0.0, 0.0)}
+	mut amps := []complex.Complex{len: dim}
 	amps[0] = complex.complex(1.0, 0.0)
 	prng := new_sim_prng(cfg)!
 	return StateVector{
@@ -200,6 +200,7 @@ pub fn (sv StateVector) probability_of(basis_index i64) !f64 {
 	return a.re * a.re + a.im * a.im
 }
 
+@[inline]
 fn gate_to_stack_1q(g core.Gate) ![8]f64 {
 	inv_sqrt2 := 1.0 / math.sqrt2
 	match g.kind {
@@ -285,6 +286,40 @@ fn mul_2x2_stack(b [8]f64, a [8]f64) [8]f64 {
 	]!
 }
 
+@[direct_array_access; inline]
+fn load_2c(amps []complex.Complex, idx int) simd.F64x4 {
+	$if @BACKEND == 'c' {
+		mut r := simd.F64x4{}
+		unsafe {
+			C.memcpy(&r, &f64(amps.data) + idx * 2, 32)
+		}
+		return r
+	} $else {
+		return simd.f64x4(amps[idx].re, amps[idx].im, amps[idx + 1].re, amps[idx + 1].im)
+	}
+}
+
+@[direct_array_access; inline]
+fn store_2c(mut amps []complex.Complex, idx int, v simd.F64x4) {
+	$if @BACKEND == 'c' {
+		unsafe {
+			C.memcpy(&f64(amps.data) + idx * 2, &v, 32)
+		}
+	} $else {
+		a := v.to_array()
+		amps[idx].re = a[0]
+		amps[idx].im = a[1]
+		amps[idx + 1].re = a[2]
+		amps[idx + 1].im = a[3]
+	}
+}
+
+@[inline]
+fn swap_re_im_2c(v simd.F64x4) simd.F64x4 {
+	a := v.to_array()
+	return simd.f64x4(a[1], a[0], a[3], a[2])
+}
+
 @[direct_array_access]
 fn apply_1q_matrix_block(mut amps []complex.Complex, base int, step int, m [8]f64) {
 	u00r := m[0]
@@ -295,82 +330,27 @@ fn apply_1q_matrix_block(mut amps []complex.Complex, base int, step int, m [8]f6
 	u10i := m[5]
 	u11r := m[6]
 	u11i := m[7]
-	if step >= 4 {
-		vu00r := simd.splat_f64x4(u00r)
-		vu00i := simd.splat_f64x4(u00i)
-		vnu00i := simd.splat_f64x4(-u00i)
-		vu01r := simd.splat_f64x4(u01r)
-		vu01i := simd.splat_f64x4(u01i)
-		vnu01i := simd.splat_f64x4(-u01i)
-		vu10r := simd.splat_f64x4(u10r)
-		vu10i := simd.splat_f64x4(u10i)
-		vnu10i := simd.splat_f64x4(-u10i)
-		vu11r := simd.splat_f64x4(u11r)
-		vu11i := simd.splat_f64x4(u11i)
-		vnu11i := simd.splat_f64x4(-u11i)
-		for offset := 0; offset < step; offset += 4 {
+	if step >= 2 {
+		u00_re := simd.splat_f64x4(u00r)
+		u00_im := simd.f64x4(-u00i, u00i, -u00i, u00i)
+		u01_re := simd.splat_f64x4(u01r)
+		u01_im := simd.f64x4(-u01i, u01i, -u01i, u01i)
+		u10_re := simd.splat_f64x4(u10r)
+		u10_im := simd.f64x4(-u10i, u10i, -u10i, u10i)
+		u11_re := simd.splat_f64x4(u11r)
+		u11_im := simd.f64x4(-u11i, u11i, -u11i, u11i)
+		for offset := 0; offset < step; offset += 2 {
 			i0 := base + offset
 			i1 := i0 + step
-			a0r := simd.f64x4(amps[i0].re, amps[i0 + 1].re, amps[i0 + 2].re, amps[i0 + 3].re)
-			a0i := simd.f64x4(amps[i0].im, amps[i0 + 1].im, amps[i0 + 2].im, amps[i0 + 3].im)
-			a1r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
-			a1i := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
-
-			r0 := vu00r.mul_add(a0r, vnu00i * a0i) + vu01r.mul_add(a1r, vnu01i * a1i)
-			im0 := vu00r.mul_add(a0i, vu00i * a0r) + vu01r.mul_add(a1i, vu01i * a1r)
-			r1 := vu10r.mul_add(a0r, vnu10i * a0i) + vu11r.mul_add(a1r, vnu11i * a1i)
-			im1 := vu10r.mul_add(a0i, vu10i * a0r) + vu11r.mul_add(a1i, vu11i * a1r)
-
-			r0a := r0.to_array()
-			im0a := im0.to_array()
-			r1a := r1.to_array()
-			im1a := im1.to_array()
-			for lane in 0 .. 4 {
-				amps[i0 + lane].re = r0a[lane]
-				amps[i0 + lane].im = im0a[lane]
-				amps[i1 + lane].re = r1a[lane]
-				amps[i1 + lane].im = im1a[lane]
-			}
+			a0 := load_2c(amps, i0)
+			a1 := load_2c(amps, i1)
+			a0s := swap_re_im_2c(a0)
+			a1s := swap_re_im_2c(a1)
+			out0 := ((u00_re * a0 + u00_im * a0s) + u01_re * a1) + u01_im * a1s
+			out1 := ((u10_re * a0 + u10_im * a0s) + u11_re * a1) + u11_im * a1s
+			store_2c(mut amps, i0, out0)
+			store_2c(mut amps, i1, out1)
 		}
-		return
-	}
-	if step == 2 {
-		vu00r := simd.splat_f64x2(u00r)
-		vu00i := simd.splat_f64x2(u00i)
-		vnu00i := simd.splat_f64x2(-u00i)
-		vu01r := simd.splat_f64x2(u01r)
-		vu01i := simd.splat_f64x2(u01i)
-		vnu01i := simd.splat_f64x2(-u01i)
-		vu10r := simd.splat_f64x2(u10r)
-		vu10i := simd.splat_f64x2(u10i)
-		vnu10i := simd.splat_f64x2(-u10i)
-		vu11r := simd.splat_f64x2(u11r)
-		vu11i := simd.splat_f64x2(u11i)
-		vnu11i := simd.splat_f64x2(-u11i)
-		i0 := base
-		i1 := base + 2
-		a0r := simd.f64x2(amps[i0].re, amps[i0 + 1].re)
-		a0i := simd.f64x2(amps[i0].im, amps[i0 + 1].im)
-		a1r := simd.f64x2(amps[i1].re, amps[i1 + 1].re)
-		a1i := simd.f64x2(amps[i1].im, amps[i1 + 1].im)
-
-		r0 := vu00r.mul_add(a0r, vnu00i * a0i) + vu01r.mul_add(a1r, vnu01i * a1i)
-		im0 := vu00r.mul_add(a0i, vu00i * a0r) + vu01r.mul_add(a1i, vu01i * a1r)
-		r1 := vu10r.mul_add(a0r, vnu10i * a0i) + vu11r.mul_add(a1r, vnu11i * a1i)
-		im1 := vu10r.mul_add(a0i, vu10i * a0r) + vu11r.mul_add(a1i, vu11i * a1r)
-
-		r0a := r0.to_array()
-		im0a := im0.to_array()
-		r1a := r1.to_array()
-		im1a := im1.to_array()
-		amps[i0].re = r0a[0]
-		amps[i0].im = im0a[0]
-		amps[i0 + 1].re = r0a[1]
-		amps[i0 + 1].im = im0a[1]
-		amps[i1].re = r1a[0]
-		amps[i1].im = im1a[0]
-		amps[i1 + 1].re = r1a[1]
-		amps[i1 + 1].im = im1a[1]
 		return
 	}
 	a0r := amps[base].re
@@ -381,6 +361,73 @@ fn apply_1q_matrix_block(mut amps []complex.Complex, base int, step int, m [8]f6
 	amps[base].im = (u00r * a0i + u00i * a0r) + (u01r * a1i + u01i * a1r)
 	amps[base + 1].re = (u10r * a0r - u10i * a0i) + (u11r * a1r - u11i * a1i)
 	amps[base + 1].im = (u10r * a0i + u10i * a0r) + (u11r * a1i + u11i * a1r)
+}
+
+@[direct_array_access]
+fn apply_1q_matrix_range(mut amps []complex.Complex, range_start int, range_len int, q int, m [8]f64) {
+	step := 1 << q
+	block := step << 1
+	end := range_start + range_len
+	u00r := m[0]
+	u00i := m[1]
+	u01r := m[2]
+	u01i := m[3]
+	u10r := m[4]
+	u10i := m[5]
+	u11r := m[6]
+	u11i := m[7]
+	if step == 1 {
+		for i := range_start; i < end; i += 2 {
+			a0r := amps[i].re
+			a0i := amps[i].im
+			a1r := amps[i + 1].re
+			a1i := amps[i + 1].im
+			amps[i].re = (u00r * a0r - u00i * a0i) + (u01r * a1r - u01i * a1i)
+			amps[i].im = (u00r * a0i + u00i * a0r) + (u01r * a1i + u01i * a1r)
+			amps[i + 1].re = (u10r * a0r - u10i * a0i) + (u11r * a1r - u11i * a1i)
+			amps[i + 1].im = (u10r * a0i + u10i * a0r) + (u11r * a1i + u11i * a1r)
+		}
+		return
+	}
+	u00_re := simd.splat_f64x4(u00r)
+	u00_im := simd.f64x4(-u00i, u00i, -u00i, u00i)
+	u01_re := simd.splat_f64x4(u01r)
+	u01_im := simd.f64x4(-u01i, u01i, -u01i, u01i)
+	u10_re := simd.splat_f64x4(u10r)
+	u10_im := simd.f64x4(-u10i, u10i, -u10i, u10i)
+	u11_re := simd.splat_f64x4(u11r)
+	u11_im := simd.f64x4(-u11i, u11i, -u11i, u11i)
+	if step >= 4 {
+		for base := range_start; base < end; base += block {
+			for offset := 0; offset < step; offset += 4 {
+				i0 := base + offset
+				i1 := i0 + step
+				a0 := load_2c(amps, i0)
+				a1 := load_2c(amps, i1)
+				b0 := load_2c(amps, i0 + 2)
+				b1 := load_2c(amps, i1 + 2)
+				a0s := swap_re_im_2c(a0)
+				a1s := swap_re_im_2c(a1)
+				b0s := swap_re_im_2c(b0)
+				b1s := swap_re_im_2c(b1)
+				store_2c(mut amps, i0, ((u00_re * a0 + u00_im * a0s) + u01_re * a1) + u01_im * a1s)
+				store_2c(mut amps, i1, ((u10_re * a0 + u10_im * a0s) + u11_re * a1) + u11_im * a1s)
+				store_2c(mut amps, i0 + 2, ((u00_re * b0 + u00_im * b0s) + u01_re * b1) +
+					u01_im * b1s)
+				store_2c(mut amps, i1 + 2, ((u10_re * b0 + u10_im * b0s) + u11_re * b1) +
+					u11_im * b1s)
+			}
+		}
+		return
+	}
+	for base := range_start; base < end; base += block {
+		a0 := load_2c(amps, base)
+		a1 := load_2c(amps, base + 2)
+		a0s := swap_re_im_2c(a0)
+		a1s := swap_re_im_2c(a1)
+		store_2c(mut amps, base, ((u00_re * a0 + u00_im * a0s) + u01_re * a1) + u01_im * a1s)
+		store_2c(mut amps, base + 2, ((u10_re * a0 + u10_im * a0s) + u11_re * a1) + u11_im * a1s)
+	}
 }
 
 @[direct_array_access]
@@ -396,9 +443,7 @@ fn (mut sv StateVector) apply_1q_matrix(q int, m [8]f64) {
 		})
 		return
 	}
-	for base := 0; base < dim; base += block {
-		apply_1q_matrix_block(mut sv.amplitudes, base, step, m)
-	}
+	apply_1q_matrix_range(mut sv.amplitudes, 0, dim, q, m)
 }
 
 @[direct_array_access; noalloc]
@@ -552,13 +597,12 @@ fn apply_1q_phase_block(mut amps []complex.Complex, base int, step int, co f64, 
 	if step >= 4 {
 		v_co := simd.splat_f64x4(co)
 		v_si := simd.splat_f64x4(si)
-		v_nsi := simd.splat_f64x4(-si)
 		for offset := 0; offset < step; offset += 4 {
 			i1 := base + offset + step
 			r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
 			im := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
-			nr := v_co.mul_add(r, v_nsi * im)
-			nim := v_co.mul_add(im, v_si * r)
+			nr := v_co * r - v_si * im
+			nim := v_co * im + v_si * r
 			nra := nr.to_array()
 			nima := nim.to_array()
 			for lane in 0 .. 4 {
@@ -600,7 +644,6 @@ fn apply_1q_rx_block(mut amps []complex.Complex, base int, step int, co f64, si 
 	if step >= 4 {
 		v_co := simd.splat_f64x4(co)
 		v_si := simd.splat_f64x4(si)
-		v_nsi := simd.splat_f64x4(-si)
 		for offset := 0; offset < step; offset += 4 {
 			i0 := base + offset
 			i1 := i0 + step
@@ -608,10 +651,10 @@ fn apply_1q_rx_block(mut amps []complex.Complex, base int, step int, co f64, si 
 			a0i := simd.f64x4(amps[i0].im, amps[i0 + 1].im, amps[i0 + 2].im, amps[i0 + 3].im)
 			a1r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
 			a1i := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
-			r0 := v_co.mul_add(a0r, v_si * a1i)
-			im0 := v_co.mul_add(a0i, v_nsi * a1r)
-			r1 := v_co.mul_add(a1r, v_si * a0i)
-			im1 := v_co.mul_add(a1i, v_nsi * a0r)
+			r0 := v_co * a0r + v_si * a1i
+			im0 := v_co * a0i - v_si * a1r
+			r1 := v_co * a1r + v_si * a0i
+			im1 := v_co * a1i - v_si * a0r
 			r0a := r0.to_array()
 			im0a := im0.to_array()
 			r1a := r1.to_array()
@@ -662,7 +705,6 @@ fn apply_1q_ry_block(mut amps []complex.Complex, base int, step int, co f64, si 
 	if step >= 4 {
 		v_co := simd.splat_f64x4(co)
 		v_si := simd.splat_f64x4(si)
-		v_nsi := simd.splat_f64x4(-si)
 		for offset := 0; offset < step; offset += 4 {
 			i0 := base + offset
 			i1 := i0 + step
@@ -670,10 +712,10 @@ fn apply_1q_ry_block(mut amps []complex.Complex, base int, step int, co f64, si 
 			a0i := simd.f64x4(amps[i0].im, amps[i0 + 1].im, amps[i0 + 2].im, amps[i0 + 3].im)
 			a1r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
 			a1i := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
-			r0 := v_co.mul_add(a0r, v_nsi * a1r)
-			im0 := v_co.mul_add(a0i, v_nsi * a1i)
-			r1 := v_si.mul_add(a0r, v_co * a1r)
-			im1 := v_si.mul_add(a0i, v_co * a1i)
+			r0 := v_co * a0r - v_si * a1r
+			im0 := v_co * a0i - v_si * a1i
+			r1 := v_si * a0r + v_co * a1r
+			im1 := v_si * a0i + v_co * a1i
 			r0a := r0.to_array()
 			im0a := im0.to_array()
 			r1a := r1.to_array()
@@ -724,7 +766,6 @@ fn apply_1q_rz_block(mut amps []complex.Complex, base int, step int, co f64, si 
 	if step >= 4 {
 		v_co := simd.splat_f64x4(co)
 		v_si := simd.splat_f64x4(si)
-		v_nsi := simd.splat_f64x4(-si)
 		for offset := 0; offset < step; offset += 4 {
 			i0 := base + offset
 			i1 := i0 + step
@@ -732,10 +773,10 @@ fn apply_1q_rz_block(mut amps []complex.Complex, base int, step int, co f64, si 
 			a0i := simd.f64x4(amps[i0].im, amps[i0 + 1].im, amps[i0 + 2].im, amps[i0 + 3].im)
 			a1r := simd.f64x4(amps[i1].re, amps[i1 + 1].re, amps[i1 + 2].re, amps[i1 + 3].re)
 			a1i := simd.f64x4(amps[i1].im, amps[i1 + 1].im, amps[i1 + 2].im, amps[i1 + 3].im)
-			r0 := v_co.mul_add(a0r, v_si * a0i)
-			im0 := v_co.mul_add(a0i, v_nsi * a0r)
-			r1 := v_co.mul_add(a1r, v_nsi * a1i)
-			im1 := v_co.mul_add(a1i, v_si * a1r)
+			r0 := v_co * a0r + v_si * a0i
+			im0 := v_co * a0i - v_si * a0r
+			r1 := v_co * a1r - v_si * a1i
+			im1 := v_co * a1i + v_si * a1r
 			r0a := r0.to_array()
 			im0a := im0.to_array()
 			r1a := r1.to_array()
@@ -848,8 +889,46 @@ fn (mut sv StateVector) apply_1q_fast(g core.Gate) ! {
 }
 
 @[direct_array_access; noalloc]
-fn (mut sv StateVector) apply_2q_cx(ctrl int, tgt int) {
-	dim := sv.amplitudes.len
+fn apply_2q_cx_range(mut amps []complex.Complex, range_start int, range_len int, ctrl int, tgt int) {
+	end := range_start + range_len
+	if tgt == ctrl + 1 {
+		step_lo := 1 << ctrl
+		block_hi := step_lo << 2
+		tgt_mask := step_lo << 1
+		if step_lo >= 4 {
+			for hi_base := range_start; hi_base < end; hi_base += block_hi {
+				base := hi_base + step_lo
+				for off := 0; off < step_lo; off += 4 {
+					i0 := base + off
+					i1 := i0 + tgt_mask
+					t0 := amps[i0]
+					t1 := amps[i0 + 1]
+					t2 := amps[i0 + 2]
+					t3 := amps[i0 + 3]
+					amps[i0] = amps[i1]
+					amps[i0 + 1] = amps[i1 + 1]
+					amps[i0 + 2] = amps[i1 + 2]
+					amps[i0 + 3] = amps[i1 + 3]
+					amps[i1] = t0
+					amps[i1 + 1] = t1
+					amps[i1 + 2] = t2
+					amps[i1 + 3] = t3
+				}
+			}
+			return
+		}
+		for hi_base := range_start; hi_base < end; hi_base += block_hi {
+			base := hi_base + step_lo
+			for off in 0 .. step_lo {
+				i0 := base + off
+				i1 := i0 + tgt_mask
+				tmp := amps[i0]
+				amps[i0] = amps[i1]
+				amps[i1] = tmp
+			}
+		}
+		return
+	}
 	q_lo := if ctrl < tgt { ctrl } else { tgt }
 	q_hi := if ctrl < tgt { tgt } else { ctrl }
 	step_lo := 1 << q_lo
@@ -858,15 +937,352 @@ fn (mut sv StateVector) apply_2q_cx(ctrl int, tgt int) {
 	block_hi := step_hi << 1
 	ctrl_mask := 1 << ctrl
 	tgt_mask := 1 << tgt
-	for hi_base := 0; hi_base < dim; hi_base += block_hi {
+	for hi_base := range_start; hi_base < end; hi_base += block_hi {
 		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
 			base := hi_base + mid_base + ctrl_mask
 			for lo_off in 0 .. step_lo {
 				i0 := base + lo_off
 				i1 := i0 + tgt_mask
-				tmp := sv.amplitudes[i0]
-				sv.amplitudes[i0] = sv.amplitudes[i1]
-				sv.amplitudes[i1] = tmp
+				tmp := amps[i0]
+				amps[i0] = amps[i1]
+				amps[i1] = tmp
+			}
+		}
+	}
+}
+
+@[direct_array_access; noalloc]
+fn (mut sv StateVector) apply_2q_cx(ctrl int, tgt int) {
+	apply_2q_cx_range(mut sv.amplitudes, 0, sv.amplitudes.len, ctrl, tgt)
+}
+
+@[direct_array_access]
+fn apply_fused_tgt_cx_adj_vec4(mut amps []complex.Complex, range_start int, end int, step_lo int, mt [8]f64) {
+	block_hi := step_lo << 2
+	tgt_mask := step_lo << 1
+	u00_re := simd.splat_f64x4(mt[0])
+	u00_im := simd.f64x4(-mt[1], mt[1], -mt[1], mt[1])
+	u01_re := simd.splat_f64x4(mt[2])
+	u01_im := simd.f64x4(-mt[3], mt[3], -mt[3], mt[3])
+	u10_re := simd.splat_f64x4(mt[4])
+	u10_im := simd.f64x4(-mt[5], mt[5], -mt[5], mt[5])
+	u11_re := simd.splat_f64x4(mt[6])
+	u11_im := simd.f64x4(-mt[7], mt[7], -mt[7], mt[7])
+	for hi_base := range_start; hi_base < end; hi_base += block_hi {
+		for off := 0; off < step_lo; off += 4 {
+			i0 := hi_base + off
+			i1 := i0 + tgt_mask
+			a0 := load_2c(amps, i0)
+			a1 := load_2c(amps, i1)
+			b0 := load_2c(amps, i0 + 2)
+			b1 := load_2c(amps, i1 + 2)
+			a0s := swap_re_im_2c(a0)
+			a1s := swap_re_im_2c(a1)
+			b0s := swap_re_im_2c(b0)
+			b1s := swap_re_im_2c(b1)
+			store_2c(mut amps, i0, ((u00_re * a0 + u00_im * a0s) + u01_re * a1) + u01_im * a1s)
+			store_2c(mut amps, i1, ((u10_re * a0 + u10_im * a0s) + u11_re * a1) + u11_im * a1s)
+			store_2c(mut amps, i0 + 2, ((u00_re * b0 + u00_im * b0s) + u01_re * b1) + u01_im * b1s)
+			store_2c(mut amps, i1 + 2, ((u10_re * b0 + u10_im * b0s) + u11_re * b1) + u11_im * b1s)
+		}
+		c1_base := hi_base + step_lo
+		for off := 0; off < step_lo; off += 4 {
+			i0 := c1_base + off
+			i1 := i0 + tgt_mask
+			a0 := load_2c(amps, i0)
+			a1 := load_2c(amps, i1)
+			b0 := load_2c(amps, i0 + 2)
+			b1 := load_2c(amps, i1 + 2)
+			a0s := swap_re_im_2c(a0)
+			a1s := swap_re_im_2c(a1)
+			b0s := swap_re_im_2c(b0)
+			b1s := swap_re_im_2c(b1)
+			store_2c(mut amps, i1, ((u00_re * a0 + u00_im * a0s) + u01_re * a1) + u01_im * a1s)
+			store_2c(mut amps, i0, ((u10_re * a0 + u10_im * a0s) + u11_re * a1) + u11_im * a1s)
+			store_2c(mut amps, i1 + 2, ((u00_re * b0 + u00_im * b0s) + u01_re * b1) + u01_im * b1s)
+			store_2c(mut amps, i0 + 2, ((u10_re * b0 + u10_im * b0s) + u11_re * b1) + u11_im * b1s)
+		}
+	}
+}
+
+// apply_fused_tgt_cx_range applies CX(ctrl, tgt) * (I_ctrl x U_tgt) over [range_start, range_start+range_len).
+// On the ctrl=0 half it applies U_tgt normally; on the ctrl=1 half it applies U_tgt
+// and writes the two outputs swapped, eliminating the separate CX memory pass entirely.
+@[direct_array_access]
+fn apply_fused_tgt_cx_range(mut amps []complex.Complex, range_start int, range_len int, ctrl int, tgt int, mt [8]f64) {
+	end := range_start + range_len
+	if tgt == ctrl + 1 {
+		step_lo := 1 << ctrl
+		if step_lo >= 4 {
+			apply_fused_tgt_cx_adj_vec4(mut amps, range_start, end, step_lo, mt)
+			return
+		}
+		if step_lo == 2 {
+			u00_re := simd.splat_f64x4(mt[0])
+			u00_im := simd.f64x4(-mt[1], mt[1], -mt[1], mt[1])
+			u01_re := simd.splat_f64x4(mt[2])
+			u01_im := simd.f64x4(-mt[3], mt[3], -mt[3], mt[3])
+			u10_re := simd.splat_f64x4(mt[4])
+			u10_im := simd.f64x4(-mt[5], mt[5], -mt[5], mt[5])
+			u11_re := simd.splat_f64x4(mt[6])
+			u11_im := simd.f64x4(-mt[7], mt[7], -mt[7], mt[7])
+			for hi_base := range_start; hi_base < end; hi_base += 8 {
+				a0 := load_2c(amps, hi_base)
+				a1 := load_2c(amps, hi_base + 4)
+				b0 := load_2c(amps, hi_base + 2)
+				b1 := load_2c(amps, hi_base + 6)
+				a0s := swap_re_im_2c(a0)
+				a1s := swap_re_im_2c(a1)
+				b0s := swap_re_im_2c(b0)
+				b1s := swap_re_im_2c(b1)
+				store_2c(mut amps, hi_base, ((u00_re * a0 + u00_im * a0s) + u01_re * a1) +
+					u01_im * a1s)
+				store_2c(mut amps, hi_base + 4, ((u10_re * a0 + u10_im * a0s) + u11_re * a1) +
+					u11_im * a1s)
+				store_2c(mut amps, hi_base + 6, ((u00_re * b0 + u00_im * b0s) + u01_re * b1) +
+					u01_im * b1s)
+				store_2c(mut amps, hi_base + 2, ((u10_re * b0 + u10_im * b0s) + u11_re * b1) +
+					u11_im * b1s)
+			}
+			return
+		}
+		u00r := mt[0]
+		u00i := mt[1]
+		u01r := mt[2]
+		u01i := mt[3]
+		u10r := mt[4]
+		u10i := mt[5]
+		u11r := mt[6]
+		u11i := mt[7]
+		block_hi := step_lo << 2
+		tgt_mask := step_lo << 1
+		for hi_base := range_start; hi_base < end; hi_base += block_hi {
+			for off in 0 .. step_lo {
+				i00 := hi_base + off
+				i01 := i00 + tgt_mask
+				a00r := amps[i00].re
+				a00i := amps[i00].im
+				a01r := amps[i01].re
+				a01i := amps[i01].im
+				amps[i00].re = (u00r * a00r - u00i * a00i) + (u01r * a01r - u01i * a01i)
+				amps[i00].im = (u00r * a00i + u00i * a00r) + (u01r * a01i + u01i * a01r)
+				amps[i01].re = (u10r * a00r - u10i * a00i) + (u11r * a01r - u11i * a01i)
+				amps[i01].im = (u10r * a00i + u10i * a00r) + (u11r * a01i + u11i * a01r)
+
+				i10 := i00 + step_lo
+				i11 := i10 + tgt_mask
+				a10r := amps[i10].re
+				a10i := amps[i10].im
+				a11r := amps[i11].re
+				a11i := amps[i11].im
+				amps[i11].re = (u00r * a10r - u00i * a10i) + (u01r * a11r - u01i * a11i)
+				amps[i11].im = (u00r * a10i + u00i * a10r) + (u01r * a11i + u01i * a11r)
+				amps[i10].re = (u10r * a10r - u10i * a10i) + (u11r * a11r - u11i * a11i)
+				amps[i10].im = (u10r * a10i + u10i * a10r) + (u11r * a11i + u11i * a11r)
+			}
+		}
+		return
+	}
+	u00r := mt[0]
+	u00i := mt[1]
+	u01r := mt[2]
+	u01i := mt[3]
+	u10r := mt[4]
+	u10i := mt[5]
+	u11r := mt[6]
+	u11i := mt[7]
+	q_lo := if ctrl < tgt { ctrl } else { tgt }
+	q_hi := if ctrl < tgt { tgt } else { ctrl }
+	step_lo := 1 << q_lo
+	block_lo := step_lo << 1
+	step_hi := 1 << q_hi
+	block_hi := step_hi << 1
+	ctrl_mask := 1 << ctrl
+	tgt_mask := 1 << tgt
+	for hi_base := range_start; hi_base < end; hi_base += block_hi {
+		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
+			base0 := hi_base + mid_base
+			for lo_off in 0 .. step_lo {
+				i00 := base0 + lo_off
+				i01 := i00 + tgt_mask
+				a00r := amps[i00].re
+				a00i := amps[i00].im
+				a01r := amps[i01].re
+				a01i := amps[i01].im
+				amps[i00].re = (u00r * a00r - u00i * a00i) + (u01r * a01r - u01i * a01i)
+				amps[i00].im = (u00r * a00i + u00i * a00r) + (u01r * a01i + u01i * a01r)
+				amps[i01].re = (u10r * a00r - u10i * a00i) + (u11r * a01r - u11i * a01i)
+				amps[i01].im = (u10r * a00i + u10i * a00r) + (u11r * a01i + u11i * a01r)
+
+				i10 := i00 + ctrl_mask
+				i11 := i10 + tgt_mask
+				a10r := amps[i10].re
+				a10i := amps[i10].im
+				a11r := amps[i11].re
+				a11i := amps[i11].im
+				amps[i11].re = (u00r * a10r - u00i * a10i) + (u01r * a11r - u01i * a11i)
+				amps[i11].im = (u00r * a10i + u00i * a10r) + (u01r * a11i + u01i * a11r)
+				amps[i10].re = (u10r * a10r - u10i * a10i) + (u11r * a11r - u11i * a11i)
+				amps[i10].im = (u10r * a10i + u10i * a10r) + (u11r * a11i + u11i * a11r)
+			}
+		}
+	}
+}
+
+// apply_fused_ctrl_cx_range applies CX(ctrl, tgt) * (U_ctrl x I_tgt) over [range_start, range_start+range_len).
+@[direct_array_access; noalloc]
+fn apply_fused_ctrl_cx_range(mut amps []complex.Complex, range_start int, range_len int, ctrl int, mc [8]f64, tgt int) {
+	end := range_start + range_len
+	c00r := mc[0]
+	c00i := mc[1]
+	c01r := mc[2]
+	c01i := mc[3]
+	c10r := mc[4]
+	c10i := mc[5]
+	c11r := mc[6]
+	c11i := mc[7]
+	q_lo := if ctrl < tgt { ctrl } else { tgt }
+	q_hi := if ctrl < tgt { tgt } else { ctrl }
+	step_lo := 1 << q_lo
+	block_lo := step_lo << 1
+	step_hi := 1 << q_hi
+	block_hi := step_hi << 1
+	ctrl_mask := 1 << ctrl
+	tgt_mask := 1 << tgt
+	for hi_base := range_start; hi_base < end; hi_base += block_hi {
+		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
+			base0 := hi_base + mid_base
+			for lo_off in 0 .. step_lo {
+				i00 := base0 + lo_off
+				i10 := i00 + ctrl_mask
+				i01 := i00 + tgt_mask
+				i11 := i10 + tgt_mask
+				a00r := amps[i00].re
+				a00i := amps[i00].im
+				a10r := amps[i10].re
+				a10i := amps[i10].im
+				a01r := amps[i01].re
+				a01i := amps[i01].im
+				a11r := amps[i11].re
+				a11i := amps[i11].im
+
+				amps[i00].re = (c00r * a00r - c00i * a00i) + (c01r * a10r - c01i * a10i)
+				amps[i00].im = (c00r * a00i + c00i * a00r) + (c01r * a10i + c01i * a10r)
+				amps[i11].re = (c10r * a00r - c10i * a00i) + (c11r * a10r - c11i * a10i)
+				amps[i11].im = (c10r * a00i + c10i * a00r) + (c11r * a10i + c11i * a10r)
+
+				amps[i01].re = (c00r * a01r - c00i * a01i) + (c01r * a11r - c01i * a11i)
+				amps[i01].im = (c00r * a01i + c00i * a01r) + (c01r * a11i + c01i * a11r)
+				amps[i10].re = (c10r * a01r - c10i * a01i) + (c11r * a11r - c11i * a11i)
+				amps[i10].im = (c10r * a01i + c10i * a01r) + (c11r * a11i + c11i * a11r)
+			}
+		}
+	}
+}
+
+// apply_fused_1q_1q_cx_range applies CX(ctrl, tgt) * (U_ctrl x U_tgt) over [range_start, range_start+range_len),
+// replacing 3 full statevector passes (U_ctrl, U_tgt, CX) with 1 vectorized pass.
+@[direct_array_access]
+fn apply_fused_1q_1q_cx_range(mut amps []complex.Complex, range_start int, range_len int, ctrl int, mc [8]f64, tgt int, mt [8]f64) {
+	end := range_start + range_len
+	c00r := mc[0]
+	c00i := mc[1]
+	c01r := mc[2]
+	c01i := mc[3]
+	c10r := mc[4]
+	c10i := mc[5]
+	c11r := mc[6]
+	c11i := mc[7]
+	t00r := mt[0]
+	t00i := mt[1]
+	t01r := mt[2]
+	t01i := mt[3]
+	t10r := mt[4]
+	t10i := mt[5]
+	t11r := mt[6]
+	t11i := mt[7]
+	if ctrl == 0 && tgt == 1 {
+		t00_re := simd.splat_f64x4(t00r)
+		t00_im := simd.f64x4(-t00i, t00i, -t00i, t00i)
+		t01_re := simd.splat_f64x4(t01r)
+		t01_im := simd.f64x4(-t01i, t01i, -t01i, t01i)
+		t10_re := simd.splat_f64x4(t10r)
+		t10_im := simd.f64x4(-t10i, t10i, -t10i, t10i)
+		t11_re := simd.splat_f64x4(t11r)
+		t11_im := simd.f64x4(-t11i, t11i, -t11i, t11i)
+		c00_re := simd.splat_f64x4(c00r)
+		c00_im := simd.f64x4(-c00i, c00i, -c00i, c00i)
+		c01_re := simd.splat_f64x4(c01r)
+		c01_im := simd.f64x4(-c01i, c01i, -c01i, c01i)
+		c10_re := simd.splat_f64x4(c10r)
+		c10_im := simd.f64x4(-c10i, c10i, -c10i, c10i)
+		c11_re := simd.splat_f64x4(c11r)
+		c11_im := simd.f64x4(-c11i, c11i, -c11i, c11i)
+		for base := range_start; base < end; base += 4 {
+			// v0 = [a00, a10] (q1=0), v1 = [a01, a11] (q1=1)
+			v0 := load_2c(amps, base)
+			v1 := load_2c(amps, base + 2)
+			v0s := swap_re_im_2c(v0)
+			v1s := swap_re_im_2c(v1)
+			// Apply U_1 (mt) to (v0, v1) -> u0 = [b00, b10], u1 = [b01, b11]
+			u0a := (((t00_re * v0 + t00_im * v0s) + t01_re * v1) + t01_im * v1s).to_array()
+			u1a := (((t10_re * v0 + t10_im * v0s) + t11_re * v1) + t11_im * v1s).to_array()
+			// Transpose to p0 = [b00, b01] (q0=0), p1 = [b10, b11] (q0=1)
+			p0 := simd.f64x4(u0a[0], u0a[1], u1a[0], u1a[1])
+			p1 := simd.f64x4(u0a[2], u0a[3], u1a[2], u1a[3])
+			p0s := swap_re_im_2c(p0)
+			p1s := swap_re_im_2c(p1)
+			// Apply U_0 (mc) to (p0, p1) -> q0_out = [c00, c01], q1_out = [c10, c11]
+			q0a := (((c00_re * p0 + c00_im * p0s) + c01_re * p1) + c01_im * p1s).to_array()
+			q1a := (((c10_re * p0 + c10_im * p0s) + c11_re * p1) + c11_im * p1s).to_array()
+			// Apply CX(0, 1): swap c10 and c11 -> base: [c00, c11], base+2: [c01, c10]
+			store_2c(mut amps, base, simd.f64x4(q0a[0], q0a[1], q1a[2], q1a[3]))
+			store_2c(mut amps, base + 2, simd.f64x4(q0a[2], q0a[3], q1a[0], q1a[1]))
+		}
+		return
+	}
+	q_lo := if ctrl < tgt { ctrl } else { tgt }
+	q_hi := if ctrl < tgt { tgt } else { ctrl }
+	step_lo := 1 << q_lo
+	block_lo := step_lo << 1
+	step_hi := 1 << q_hi
+	block_hi := step_hi << 1
+	ctrl_mask := 1 << ctrl
+	tgt_mask := 1 << tgt
+	for hi_base := range_start; hi_base < end; hi_base += block_hi {
+		for mid_base := 0; mid_base < step_hi; mid_base += block_lo {
+			base0 := hi_base + mid_base
+			for lo_off in 0 .. step_lo {
+				i00 := base0 + lo_off
+				i10 := i00 + ctrl_mask
+				i01 := i00 + tgt_mask
+				i11 := i10 + tgt_mask
+				a00r := amps[i00].re
+				a00i := amps[i00].im
+				a10r := amps[i10].re
+				a10i := amps[i10].im
+				a01r := amps[i01].re
+				a01i := amps[i01].im
+				a11r := amps[i11].re
+				a11i := amps[i11].im
+
+				b00r := (c00r * a00r - c00i * a00i) + (c01r * a10r - c01i * a10i)
+				b00i := (c00r * a00i + c00i * a00r) + (c01r * a10i + c01i * a10r)
+				b10r := (c10r * a00r - c10i * a00i) + (c11r * a10r - c11i * a10i)
+				b10i := (c10r * a00i + c10i * a00r) + (c11r * a10i + c11i * a10r)
+				b01r := (c00r * a01r - c00i * a01i) + (c01r * a11r - c01i * a11i)
+				b01i := (c00r * a01i + c00i * a01r) + (c01r * a11i + c01i * a11r)
+				b11r := (c10r * a01r - c10i * a01i) + (c11r * a11r - c11i * a11i)
+				b11i := (c10r * a01i + c10i * a01r) + (c11r * a11i + c11i * a11r)
+
+				amps[i00].re = (t00r * b00r - t00i * b00i) + (t01r * b01r - t01i * b01i)
+				amps[i00].im = (t00r * b00i + t00i * b00r) + (t01r * b01i + t01i * b01r)
+				amps[i01].re = (t10r * b00r - t10i * b00i) + (t11r * b01r - t11i * b01i)
+				amps[i01].im = (t10r * b00i + t10i * b00r) + (t11r * b01i + t11i * b01r)
+				amps[i11].re = (t00r * b10r - t00i * b10i) + (t01r * b11r - t01i * b11i)
+				amps[i11].im = (t00r * b10i + t00i * b10r) + (t01r * b11i + t01i * b11r)
+				amps[i10].re = (t10r * b10r - t10i * b10i) + (t11r * b11r - t11i * b11i)
+				amps[i10].im = (t10r * b10i + t10i * b10r) + (t11r * b11i + t11i * b11r)
 			}
 		}
 	}
@@ -1085,6 +1501,7 @@ fn (mut sv StateVector) apply_3q_ccx(c0 int, c1 int, tgt int) {
 	}
 }
 
+@[inline]
 fn (mut sv StateVector) validate_gate(g core.Gate) ! {
 	if g.targets.len != g.arity() {
 		return error('vql.sim: gate ${g.name()} requires ${g.arity()} targets, got ${g.targets.len}')
@@ -1102,9 +1519,7 @@ fn (mut sv StateVector) validate_gate(g core.Gate) ! {
 	}
 }
 
-// apply_gate mutates the state vector by applying unitary gate `g` in canonical little-endian ordering.
-pub fn (mut sv StateVector) apply_gate(g core.Gate) ! {
-	sv.validate_gate(g)!
+fn (mut sv StateVector) apply_gate_unchecked(g core.Gate) ! {
 	match g.kind {
 		.id, .x, .y, .z, .h, .s, .sdg, .t, .tdg, .rx, .ry, .rz, .phase {
 			sv.apply_1q_fast(g)!
@@ -1143,6 +1558,12 @@ pub fn (mut sv StateVector) apply_gate(g core.Gate) ! {
 			sv.apply_3q_ccx(g.targets[0], g.targets[1], g.targets[2])
 		}
 	}
+}
+
+// apply_gate mutates the state vector by applying unitary gate `g` in canonical little-endian ordering.
+pub fn (mut sv StateVector) apply_gate(g core.Gate) ! {
+	sv.validate_gate(g)!
+	sv.apply_gate_unchecked(g)!
 }
 
 // measure_qubit performs a projective Z-basis measurement on `qubit`, collapsing the state vector and returning `0` or `1`.
@@ -1194,56 +1615,137 @@ pub fn (mut sv StateVector) reset_qubit(qubit int) ! {
 	}
 }
 
-fn flush_pending_qubit(mut sv StateVector, q int, mut has_pending []bool, mut pending_count []int, mut pending_gate []core.Gate, mut pending_mat [][8]f64) ! {
-	if !has_pending[q] {
-		return
-	}
-	if pending_count[q] == 1 {
-		sv.apply_1q_fast(pending_gate[q])!
-	} else {
-		sv.apply_1q_matrix(q, pending_mat[q])
-	}
-	has_pending[q] = false
-	pending_count[q] = 0
+const l1_chunk_qubits = 10 // 1024 amplitudes = 16 KiB (fits cleanly in 32 KiB L1d cache)
+
+enum FusedQueueKind {
+	op_1q
+	op_1q_1q_cx
+	op_tgt_cx
+	op_ctrl_cx
+	op_cx
 }
 
-// apply_circuit executes all operations of `circ` on the state vector (with automatic 1-qubit gate fusion) and returns classical register bits.
-pub fn (mut sv StateVector) apply_circuit(circ core.Circuit) ![]int {
-	if circ.num_qubits != sv.num_qubits {
-		return error('vql.sim: circuit has ${circ.num_qubits} qubits, state vector has ${sv.num_qubits}')
-	}
-	mut clbits := []int{len: circ.num_clbits, init: 0}
-	n := sv.num_qubits
-	mut has_pending := []bool{len: n, init: false}
-	mut pending_count := []int{len: n, init: 0}
-	mut pending_gate := []core.Gate{len: n}
-	mut pending_mat := [][8]f64{len: n}
+struct FusedQueueOp {
+	kind FusedQueueKind
+	q0   int
+	q1   int
+	m0   [8]f64
+	m1   [8]f64
+}
 
-	for op in circ.ops {
+@[inline]
+fn fuse_ry_rz_stack(ry_theta f64, rz_theta f64) [8]f64 {
+	hy := ry_theta * 0.5
+	hz := rz_theta * 0.5
+	cy := math.cos(hy)
+	sy := math.sin(hy)
+	cz := math.cos(hz)
+	sz := math.sin(hz)
+	return [
+		cz * cy,
+		-sz * cy,
+		-cz * sy,
+		sz * sy,
+		cz * sy,
+		sz * sy,
+		cz * cy,
+		sz * cy,
+	]!
+}
+
+@[inline]
+fn resolve_pending_matrix(count u8, gate core.Gate, mat [8]f64) ![8]f64 {
+	if count == 1 {
+		return gate_to_stack_1q(gate)!
+	}
+	return mat
+}
+
+fn (mut sv StateVector) flush_pending_one(q int, count u8, gate core.Gate, mat [8]f64) ! {
+	if count == 1 {
+		sv.apply_1q_fast(gate)!
+	} else {
+		sv.apply_1q_matrix(q, mat)
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_circuit_small(circ core.Circuit) ![]int {
+	mut clbits := if circ.num_clbits > 0 { []int{len: circ.num_clbits} } else { []int{} }
+	n := sv.num_qubits
+	mut pending_count := [16]u8{}
+	mut pending_op_idx := [16]int{}
+	mut pending_mat := [16][8]f64{}
+
+	for op_idx, op in circ.ops {
 		match op.kind {
 			.gate {
 				g := op.gate
-				sv.validate_gate(g)!
 				if g.targets.len == 1 {
 					q := g.targets[0]
-					if !has_pending[q] {
-						has_pending[q] = true
+					if q < 0 || q >= n || int(g.kind) > int(core.GateKind.phase) {
+						sv.validate_gate(g)!
+					}
+					if pending_count[q] == 0 {
 						pending_count[q] = 1
-						pending_gate[q] = g
-					} else {
-						if pending_count[q] == 1 {
-							pending_mat[q] = gate_to_stack_1q(pending_gate[q])!
+						pending_op_idx[q] = op_idx
+					} else if pending_count[q] == 1 {
+						prev := circ.ops[pending_op_idx[q]].gate
+						if prev.kind == .ry && g.kind == .rz && prev.params.len == 1
+							&& g.params.len == 1 {
+							pending_mat[q] = fuse_ry_rz_stack(prev.params[0], g.params[0])
+						} else {
+							pm := gate_to_stack_1q(prev)!
+							gm := gate_to_stack_1q(g)!
+							pending_mat[q] = mul_2x2_stack(gm, pm)
 						}
+						pending_count[q] = 2
+					} else {
 						gm := gate_to_stack_1q(g)!
 						pending_mat[q] = mul_2x2_stack(gm, pending_mat[q])
-						pending_count[q]++
+					}
+				} else if g.kind == .cx && g.targets.len == 2 {
+					ctrl := g.targets[0]
+					tgt := g.targets[1]
+					if ctrl < 0 || ctrl >= n || tgt < 0 || tgt >= n || ctrl == tgt {
+						sv.validate_gate(g)!
+					}
+					hc := pending_count[ctrl] != 0
+					ht := pending_count[tgt] != 0
+					if hc && ht {
+						mc := resolve_pending_matrix(pending_count[ctrl],
+							circ.ops[pending_op_idx[ctrl]].gate, pending_mat[ctrl])!
+						mt := resolve_pending_matrix(pending_count[tgt],
+							circ.ops[pending_op_idx[tgt]].gate, pending_mat[tgt])!
+						pending_count[ctrl] = 0
+						pending_count[tgt] = 0
+						apply_fused_1q_1q_cx_range(mut sv.amplitudes, 0, sv.amplitudes.len,
+							ctrl, mc, tgt, mt)
+					} else if ht {
+						mt := resolve_pending_matrix(pending_count[tgt],
+							circ.ops[pending_op_idx[tgt]].gate, pending_mat[tgt])!
+						pending_count[tgt] = 0
+						apply_fused_tgt_cx_range(mut sv.amplitudes, 0, sv.amplitudes.len, ctrl,
+							tgt, mt)
+					} else if hc {
+						mc := resolve_pending_matrix(pending_count[ctrl],
+							circ.ops[pending_op_idx[ctrl]].gate, pending_mat[ctrl])!
+						pending_count[ctrl] = 0
+						apply_fused_ctrl_cx_range(mut sv.amplitudes, 0, sv.amplitudes.len,
+							ctrl, mc, tgt)
+					} else {
+						apply_2q_cx_range(mut sv.amplitudes, 0, sv.amplitudes.len, ctrl, tgt)
 					}
 				} else {
+					sv.validate_gate(g)!
 					for q in g.targets {
-						flush_pending_qubit(mut sv, q, mut has_pending, mut pending_count,
-							mut pending_gate, mut pending_mat)!
+						if pending_count[q] != 0 {
+							sv.flush_pending_one(q, pending_count[q],
+								circ.ops[pending_op_idx[q]].gate, pending_mat[q])!
+							pending_count[q] = 0
+						}
 					}
-					sv.apply_gate(g)!
+					sv.apply_gate_unchecked(g)!
 				}
 			}
 			.measure {
@@ -1251,8 +1753,11 @@ pub fn (mut sv StateVector) apply_circuit(circ core.Circuit) ![]int {
 				if q < 0 || q >= n {
 					return error('vql.sim: measure qubit ${q} out of range [0, ${n - 1}]')
 				}
-				flush_pending_qubit(mut sv, q, mut has_pending, mut pending_count, mut pending_gate,
-					mut pending_mat)!
+				if pending_count[q] != 0 {
+					sv.flush_pending_one(q, pending_count[q], circ.ops[pending_op_idx[q]].gate,
+						pending_mat[q])!
+					pending_count[q] = 0
+				}
 				bit := sv.measure_qubit(q)!
 				clbits[op.clbits[0]] = bit
 			}
@@ -1261,24 +1766,329 @@ pub fn (mut sv StateVector) apply_circuit(circ core.Circuit) ![]int {
 				if q < 0 || q >= n {
 					return error('vql.sim: reset qubit ${q} out of range [0, ${n - 1}]')
 				}
-				flush_pending_qubit(mut sv, q, mut has_pending, mut pending_count, mut pending_gate,
-					mut pending_mat)!
+				if pending_count[q] != 0 {
+					sv.flush_pending_one(q, pending_count[q], circ.ops[pending_op_idx[q]].gate,
+						pending_mat[q])!
+					pending_count[q] = 0
+				}
 				sv.reset_qubit(q)!
 			}
 			.barrier {
 				for q in op.qubits {
-					if q >= 0 && q < n {
-						flush_pending_qubit(mut sv, q, mut has_pending, mut pending_count,
-							mut pending_gate, mut pending_mat)!
+					if q >= 0 && q < n && pending_count[q] != 0 {
+						sv.flush_pending_one(q, pending_count[q],
+							circ.ops[pending_op_idx[q]].gate, pending_mat[q])!
+						pending_count[q] = 0
 					}
 				}
 			}
 		}
 	}
 	for q in 0 .. n {
-		if has_pending[q] {
-			flush_pending_qubit(mut sv, q, mut has_pending, mut pending_count, mut pending_gate,
-				mut pending_mat)!
+		if pending_count[q] != 0 {
+			sv.flush_pending_one(q, pending_count[q], circ.ops[pending_op_idx[q]].gate,
+				pending_mat[q])!
+			pending_count[q] = 0
+		}
+	}
+	return clbits
+}
+
+@[inline]
+fn exec_fused_queue_op(mut amps []complex.Complex, range_start int, range_len int, op FusedQueueOp) {
+	match op.kind {
+		.op_1q { apply_1q_matrix_range(mut amps, range_start, range_len, op.q0, op.m0) }
+		.op_1q_1q_cx {
+			apply_fused_1q_1q_cx_range(mut amps, range_start, range_len, op.q0, op.m0, op.q1, op.m1)
+		}
+		.op_tgt_cx {
+			apply_fused_tgt_cx_range(mut amps, range_start, range_len, op.q0, op.q1, op.m0)
+		}
+		.op_ctrl_cx {
+			apply_fused_ctrl_cx_range(mut amps, range_start, range_len, op.q0, op.m0, op.q1)
+		}
+		.op_cx { apply_2q_cx_range(mut amps, range_start, range_len, op.q0, op.q1) }
+	}
+}
+
+// apply_circuit executes all operations of `circ` on the state vector (with automatic 1-qubit, 1q+CX gate fusion, and L1 cache blocking) and returns classical register bits.
+@[direct_array_access]
+pub fn (mut sv StateVector) apply_circuit(circ core.Circuit) ![]int {
+	if circ.num_qubits != sv.num_qubits {
+		return error('vql.sim: circuit has ${circ.num_qubits} qubits, state vector has ${sv.num_qubits}')
+	}
+	n := sv.num_qubits
+	if n <= l1_chunk_qubits {
+		return sv.apply_circuit_small(circ)
+	}
+	mut clbits := if circ.num_clbits > 0 { []int{len: circ.num_clbits} } else { []int{} }
+	dim := sv.amplitudes.len
+	chunk := 1 << l1_chunk_qubits
+	mut pending_count := [32]u8{}
+	mut pending_op_idx := [32]int{}
+	mut pending_mat := [32][8]f64{}
+	mut l1_queue := [16]FusedQueueOp{}
+	mut l1_len := 0
+
+	for op_idx, op in circ.ops {
+		match op.kind {
+			.gate {
+				g := op.gate
+				if g.targets.len == 1 {
+					q := g.targets[0]
+					if q < 0 || q >= n || int(g.kind) > int(core.GateKind.phase) {
+						sv.validate_gate(g)!
+					}
+					if pending_count[q] == 0 {
+						pending_count[q] = 1
+						pending_op_idx[q] = op_idx
+					} else if pending_count[q] == 1 {
+						prev := circ.ops[pending_op_idx[q]].gate
+						if prev.kind == .ry && g.kind == .rz && prev.params.len == 1
+							&& g.params.len == 1 {
+							pending_mat[q] = fuse_ry_rz_stack(prev.params[0], g.params[0])
+						} else {
+							pm := gate_to_stack_1q(prev)!
+							gm := gate_to_stack_1q(g)!
+							pending_mat[q] = mul_2x2_stack(gm, pm)
+						}
+						pending_count[q] = 2
+					} else {
+						gm := gate_to_stack_1q(g)!
+						pending_mat[q] = mul_2x2_stack(gm, pending_mat[q])
+					}
+				} else if g.kind == .cx && g.targets.len == 2 {
+					ctrl := g.targets[0]
+					tgt := g.targets[1]
+					if ctrl < 0 || ctrl >= n || tgt < 0 || tgt >= n || ctrl == tgt {
+						sv.validate_gate(g)!
+					}
+					hc := pending_count[ctrl] != 0
+					ht := pending_count[tgt] != 0
+					in_l1 := ctrl < l1_chunk_qubits && tgt < l1_chunk_qubits
+					if !in_l1 && l1_len > 0 {
+						if l1_len == 1 {
+							exec_fused_queue_op(mut sv.amplitudes, 0, dim, l1_queue[0])
+						} else {
+							for cb := 0; cb < dim; cb += chunk {
+								for k in 0 .. l1_len {
+									exec_fused_queue_op(mut sv.amplitudes, cb, chunk, l1_queue[k])
+								}
+							}
+						}
+						l1_len = 0
+					}
+					if hc && ht {
+						mc := resolve_pending_matrix(pending_count[ctrl],
+							circ.ops[pending_op_idx[ctrl]].gate, pending_mat[ctrl])!
+						mt := resolve_pending_matrix(pending_count[tgt],
+							circ.ops[pending_op_idx[tgt]].gate, pending_mat[tgt])!
+						pending_count[ctrl] = 0
+						pending_count[tgt] = 0
+						if in_l1 {
+							if l1_len == 16 {
+								for cb := 0; cb < dim; cb += chunk {
+									for k in 0 .. l1_len {
+										exec_fused_queue_op(mut sv.amplitudes, cb, chunk,
+											l1_queue[k])
+									}
+								}
+								l1_len = 0
+							}
+							l1_queue[l1_len] = FusedQueueOp{
+								kind: .op_1q_1q_cx
+								q0:   ctrl
+								q1:   tgt
+								m0:   mc
+								m1:   mt
+							}
+							l1_len++
+						} else {
+							apply_fused_1q_1q_cx_range(mut sv.amplitudes, 0, dim, ctrl, mc, tgt,
+								mt)
+						}
+					} else if ht {
+						mt := resolve_pending_matrix(pending_count[tgt],
+							circ.ops[pending_op_idx[tgt]].gate, pending_mat[tgt])!
+						pending_count[tgt] = 0
+						if in_l1 {
+							if l1_len == 16 {
+								for cb := 0; cb < dim; cb += chunk {
+									for k in 0 .. l1_len {
+										exec_fused_queue_op(mut sv.amplitudes, cb, chunk,
+											l1_queue[k])
+									}
+								}
+								l1_len = 0
+							}
+							l1_queue[l1_len] = FusedQueueOp{
+								kind: .op_tgt_cx
+								q0:   ctrl
+								q1:   tgt
+								m0:   mt
+							}
+							l1_len++
+						} else {
+							apply_fused_tgt_cx_range(mut sv.amplitudes, 0, dim, ctrl, tgt, mt)
+						}
+					} else if hc {
+						mc := resolve_pending_matrix(pending_count[ctrl],
+							circ.ops[pending_op_idx[ctrl]].gate, pending_mat[ctrl])!
+						pending_count[ctrl] = 0
+						if in_l1 {
+							if l1_len == 16 {
+								for cb := 0; cb < dim; cb += chunk {
+									for k in 0 .. l1_len {
+										exec_fused_queue_op(mut sv.amplitudes, cb, chunk,
+											l1_queue[k])
+									}
+								}
+								l1_len = 0
+							}
+							l1_queue[l1_len] = FusedQueueOp{
+								kind: .op_ctrl_cx
+								q0:   ctrl
+								q1:   tgt
+								m0:   mc
+							}
+							l1_len++
+						} else {
+							apply_fused_ctrl_cx_range(mut sv.amplitudes, 0, dim, ctrl, mc, tgt)
+						}
+					} else {
+						if in_l1 {
+							if l1_len == 16 {
+								for cb := 0; cb < dim; cb += chunk {
+									for k in 0 .. l1_len {
+										exec_fused_queue_op(mut sv.amplitudes, cb, chunk,
+											l1_queue[k])
+									}
+								}
+								l1_len = 0
+							}
+							l1_queue[l1_len] = FusedQueueOp{
+								kind: .op_cx
+								q0:   ctrl
+								q1:   tgt
+							}
+							l1_len++
+						} else {
+							apply_2q_cx_range(mut sv.amplitudes, 0, dim, ctrl, tgt)
+						}
+					}
+				} else {
+					sv.validate_gate(g)!
+					if l1_len > 0 {
+						if l1_len == 1 {
+							exec_fused_queue_op(mut sv.amplitudes, 0, dim, l1_queue[0])
+						} else {
+							for cb := 0; cb < dim; cb += chunk {
+								for k in 0 .. l1_len {
+									exec_fused_queue_op(mut sv.amplitudes, cb, chunk, l1_queue[k])
+								}
+							}
+						}
+						l1_len = 0
+					}
+					for q in g.targets {
+						if pending_count[q] != 0 {
+							sv.flush_pending_one(q, pending_count[q],
+								circ.ops[pending_op_idx[q]].gate, pending_mat[q])!
+							pending_count[q] = 0
+						}
+					}
+					sv.apply_gate_unchecked(g)!
+				}
+			}
+			.measure {
+				if l1_len > 0 {
+					if l1_len == 1 {
+						exec_fused_queue_op(mut sv.amplitudes, 0, dim, l1_queue[0])
+					} else {
+						for cb := 0; cb < dim; cb += chunk {
+							for k in 0 .. l1_len {
+								exec_fused_queue_op(mut sv.amplitudes, cb, chunk, l1_queue[k])
+							}
+						}
+					}
+					l1_len = 0
+				}
+				q := op.qubits[0]
+				if q < 0 || q >= n {
+					return error('vql.sim: measure qubit ${q} out of range [0, ${n - 1}]')
+				}
+				if pending_count[q] != 0 {
+					sv.flush_pending_one(q, pending_count[q], circ.ops[pending_op_idx[q]].gate,
+						pending_mat[q])!
+					pending_count[q] = 0
+				}
+				bit := sv.measure_qubit(q)!
+				clbits[op.clbits[0]] = bit
+			}
+			.reset {
+				if l1_len > 0 {
+					if l1_len == 1 {
+						exec_fused_queue_op(mut sv.amplitudes, 0, dim, l1_queue[0])
+					} else {
+						for cb := 0; cb < dim; cb += chunk {
+							for k in 0 .. l1_len {
+								exec_fused_queue_op(mut sv.amplitudes, cb, chunk, l1_queue[k])
+							}
+						}
+					}
+					l1_len = 0
+				}
+				q := op.qubits[0]
+				if q < 0 || q >= n {
+					return error('vql.sim: reset qubit ${q} out of range [0, ${n - 1}]')
+				}
+				if pending_count[q] != 0 {
+					sv.flush_pending_one(q, pending_count[q], circ.ops[pending_op_idx[q]].gate,
+						pending_mat[q])!
+					pending_count[q] = 0
+				}
+				sv.reset_qubit(q)!
+			}
+			.barrier {
+				if l1_len > 0 {
+					if l1_len == 1 {
+						exec_fused_queue_op(mut sv.amplitudes, 0, dim, l1_queue[0])
+					} else {
+						for cb := 0; cb < dim; cb += chunk {
+							for k in 0 .. l1_len {
+								exec_fused_queue_op(mut sv.amplitudes, cb, chunk, l1_queue[k])
+							}
+						}
+					}
+					l1_len = 0
+				}
+				for q in op.qubits {
+					if q >= 0 && q < n && pending_count[q] != 0 {
+						sv.flush_pending_one(q, pending_count[q],
+							circ.ops[pending_op_idx[q]].gate, pending_mat[q])!
+						pending_count[q] = 0
+					}
+				}
+			}
+		}
+	}
+	if l1_len > 0 {
+		if l1_len == 1 {
+			exec_fused_queue_op(mut sv.amplitudes, 0, dim, l1_queue[0])
+		} else {
+			for cb := 0; cb < dim; cb += chunk {
+				for k in 0 .. l1_len {
+					exec_fused_queue_op(mut sv.amplitudes, cb, chunk, l1_queue[k])
+				}
+			}
+		}
+		l1_len = 0
+	}
+	for q in 0 .. n {
+		if pending_count[q] != 0 {
+			sv.flush_pending_one(q, pending_count[q], circ.ops[pending_op_idx[q]].gate,
+				pending_mat[q])!
+			pending_count[q] = 0
 		}
 	}
 	return clbits

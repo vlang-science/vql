@@ -29,6 +29,9 @@ pub const max_mps_bond_dim = 4096
 
 const max_i64 = i64(9223372036854775807)
 const max_i32 = i64(2147483647)
+// Allocations up to 4 MiB are checked against cfg.max_memory_bytes directly without
+// invoking a per-call /proc/meminfo syscall; larger allocations always clamp to host MemAvailable.
+const host_mem_check_threshold = i64(4 * 1024 * 1024)
 
 // SimulationConfig controls memory admission limits, host RAM clamping, and PRNG reproducibility.
 pub struct SimulationConfig {
@@ -120,9 +123,14 @@ pub fn check_statevector_admission(num_qubits int, cfg SimulationConfig) !i64 {
 	if num_qubits > max_statevector_slice_qubits {
 		return error('vql.sim: state-vector element count 2^${num_qubits} exceeds 32-bit slice element limit (${max_i32})')
 	}
-	limit := effective_memory_limit(cfg)
-	if limit <= 0 || required > limit {
-		return error('vql.sim: estimated state-vector memory ${required} bytes exceeds limit ${limit} bytes for ${num_qubits} qubits')
+	if cfg.max_memory_bytes <= 0 || required > cfg.max_memory_bytes {
+		return error('vql.sim: estimated state-vector memory ${required} bytes exceeds limit ${cfg.max_memory_bytes} bytes for ${num_qubits} qubits')
+	}
+	if cfg.respect_host_mem && required > host_mem_check_threshold {
+		limit := effective_memory_limit(cfg)
+		if limit <= 0 || required > limit {
+			return error('vql.sim: estimated state-vector memory ${required} bytes exceeds limit ${limit} bytes for ${num_qubits} qubits')
+		}
 	}
 	return required
 }
