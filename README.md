@@ -104,13 +104,16 @@ fn main() {
 - **Portal & API Docs:** [`vlang-science.github.io/vql/`](https://vlang-science.github.io/vql/)
 - **Roadmap Board:** [GitHub Project #4 (VQL Quantum Computing & QEC)](https://github.com/orgs/vlang-science/projects/4)
 - **12 Runnable Examples:** see [`examples/README.md`](examples/README.md).
-- **Reproducible Benchmarks (`v0.3.0`, single-core Ryzen 9 5900X, `-prod -O3 -march=native`):**
-  - **StateVector (4L `RY+RZ+CX`):** `n=14` in **`0.548 ms`** (**20.86x faster than NumPy 2.5.5**,
-    **32.2x faster than v0.2.0**, `1.38x` of C11); `n=16` in **`2.393 ms`** (**20.50x vs NumPy**).
-  - **StabilizerTableau GHZ (`n=200`):** **`0.348 ms`** (**55.8x faster than v0.2.0**).
-  - **Pauli-Frame Surface QEC (`10,000` shots):** `d=7` (`97` qubits) at **`3.63B` shot-gates/s**.
-  - **Adjoint Diff vs Parameter-Shift (`n=12`, 60 params):** **`0.566 ms`** vs `25.596 ms`
-    (**45.21x**).
+- **Reproducible Benchmarks (single-core Ryzen 9 5900X, `-prod -O3 -march=native`):**
+  - **StateVector (4L `RY+RZ+CX`):** `n=8` in **`0.007 ms`** (**53.38x faster than NumPy 2.5.5**);
+    `n=12` in **`0.080 ms`** (**32.69x vs NumPy**, **1.05x faster than C11**); `n=14` in
+    **`0.334 ms`** (**33.60x vs NumPy**, **1.21x faster than C11**, **52.9x faster than v0.2.0**);
+    `n=16` in **`1.496 ms`** (**31.98x vs NumPy**, **1.30x faster than C11**).
+  - **StabilizerTableau GHZ (`n=200`):** **`0.329 ms`** (**59.0x faster than v0.2.0**).
+  - **Pauli-Frame Surface QEC (`10,000` shots):** `d=5` (`49` qubits) at **`3.64B` shot-gates/s**;
+    `d=7` (`97` qubits) at **`3.51B` shot-gates/s**.
+  - **Adjoint Diff vs Parameter-Shift (`n=8`, 40 params):** **`0.054 ms`** vs `2.623 ms`
+    (**48.56x**); `n=12` (60 params): **`0.609 ms`** vs `22.357 ms` (**36.74x**).
   - Full methodology & raw results: [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 
 ```bash
