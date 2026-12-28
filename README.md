@@ -34,7 +34,7 @@ reference quantum algorithms, and Quantum Error Correction (QEC) codes and decod
 
 ## Key Design Contracts
 
-- **Zero External Dependencies:** `v.mod` (`v0.3.0`) declares `dependencies: []`. Runs anywhere
+- **Zero External Dependencies:** `v.mod` (`v0.4.0`) declares `dependencies: []`. Runs anywhere
   V `0.5.3+` compiles, with zero mandatory Python, C++, or GPU runtime.
 - **Canonical Little-Endian Ordering:** Qubit `q_0` is the least-significant bit (bitmask `1 << q`),
   matching Qiskit and Stim conventions across all packages.
