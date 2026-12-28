@@ -7,13 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
 ### Added
 - Organization standards parity: `CONTRIBUTING.md`, `CHANGELOG.md`, `CITATION.cff`,
   `CODE_OF_CONDUCT.md`, `Makefile`, `lychee.toml`, linter configs, Dependabot, zizmor,
   MegaLinter workflow, and `changes` + `CI Gate` aggregator in `ci.yml`.
 - QEC circuit noise channels, OpenQASM 3.0 control flow, and gated `-d vql_vsl` adapter bridge.
 - Dense-blossom minimum-weight perfect matching `MwpmDecoder` for `DetectorErrorModel`s,
-  validated on rotated surface codes at d = 3, 5, 7.
+  validated on rotated surface codes at `d = 3, 5, 7` and combined X/Z DEMs.
+- Compute adapter skeleton with CPU backend (`adapters/`).
+
+### Changed
+- Upgraded toolchain to V `0.5.3` master, adopting `vlib/simd`, `sync.parallel_for`, and
+  `@[noalloc]` state-vector kernels.
+- Migrated repository tooling scripts to V (`.vsh`).
+
+### Fixed
+- Hardened MWPM big-M precision, blossom verification tolerance scaling, and DEM validation.
+
+### Performance
+- Added interleaved AVX2 1-qubit + CX gate fusion, L1 cache blocking, and zero-alloc
+  `StateVector` execution.
 
 ## [0.3.0] - 2026-12-11
 
